@@ -32,7 +32,7 @@ Without a headset the game simply runs as normal. `TomiVR.log` next to the exe s
 | Page Up / Page Down | World scale (saved) |
 | End | Level horizon on/off |
 | Q / E | Turn the view left / right while walking around |
-| Delete | Follow camera on/off (until the game is closed) |
+| Delete | Follow camera on/off (until the game is closed; no effect in first person) |
 | Insert | Save both eye images as `TomiVR_left.bmp` / `TomiVR_right.bmp` |
 
 | Controller | Action |
@@ -45,11 +45,17 @@ Without a headset the game simply runs as normal. `TomiVR.log` next to the exe s
 | A / X | Inventory |
 | B / Y | Menu (Esc) |
 | Stick click | Recentre |
+| Both sticks clicked together (L3 + R3) | First person on/off (saved) |
 
 While you walk around, the view follows Guybrush over his shoulder instead of cutting between the game's fixed
 cameras. Cutscenes, conversations and close-ups keep the cameras their directors chose. Where Guybrush is not being
 walked around, both sticks act as WASD. Distance, height, shoulder and turning are in the `[Camera]` section of
 `TomiVR.ini`; `Follow=0` brings the fixed cameras back.
+
+First person shows the same parts of the game through Guybrush's eyes, and the view turns only when you turn it. Click both
+sticks together to switch, or set `FirstPerson=1`; `EyeHeight` makes you taller or shorter. Look down and you see his body;
+his arms and hands (or hook) follow the motion controllers. Without controllers his arms move as in the original game.
+`ShowBody=0` hides him completely.
 
 Mouse and keyboard work as always; WASD is relative to the view. Settings are explained in `TomiVR.ini`.
 
@@ -75,7 +81,8 @@ Mouse and keyboard work as always; WASD is relative to the view. Settings are ex
 | `src/dllmain.cpp` | `d3d9.dll` proxy entry points, crash logging |
 | `src/D3D9.cpp` | Upgrades the game to D3D9Ex, shares the eye images with D3D11, mirror window |
 | `src/Engine.cpp` | Finds engine functions by signature, renders each frame once per eye with replaced cameras |
-| `src/Script.cpp` | Follow camera: a Lua script that runs inside the game's own scripting engine |
+| `src/Script.cpp` | Follow and first person camera: a Lua script that runs inside the game's own scripting engine |
+| `src/Body.cpp` | Guybrush's body in first person: poses his skeleton (arm IK) while a frame is drawn |
 | `src/OpenXR.cpp` | Session, head tracking, controllers, submission |
 | `src/Common.*` | Settings, logging, matrices |
 

@@ -38,6 +38,9 @@ void ConfigLoad() {
     c.followDistance  = std::clamp(GetF("Camera", "Distance", c.followDistance), 1.0f, 10.0f);
     c.followHeight    = std::clamp(GetF("Camera", "Height", c.followHeight), 0.2f, 5.0f);
     c.followShoulder  = std::clamp(GetF("Camera", "Shoulder", c.followShoulder), -2.0f, 2.0f);
+    c.firstPerson     = GetI("Camera", "FirstPerson", c.firstPerson) != 0;
+    c.eyeHeight       = std::clamp(GetF("Camera", "EyeHeight", c.eyeHeight), 0.2f, 5.0f);
+    c.showBody        = GetI("Camera", "ShowBody", c.showBody) != 0;
     c.followAutoTurn  = std::clamp(GetF("Camera", "AutoTurn", c.followAutoTurn), 0.0f, 360.0f);
     c.turnSpeed       = std::clamp(GetF("Camera", "TurnSpeed", c.turnSpeed), 10.0f, 360.0f);
     c.snapTurn        = std::clamp(GetF("Camera", "SnapTurn", c.snapTurn), 0.0f, 90.0f);
@@ -51,10 +54,15 @@ void ConfigLoad() {
     c.simYaw = GetF("Simulate", "YawDegrees", 0); c.simPitch = GetF("Simulate", "PitchDegrees", 0);
     c.simIpd = GetF("Simulate", "IPD", c.simIpd);
     c.simStickX = GetF("Simulate", "StickX", 0); c.simStickY = GetF("Simulate", "StickY", 0); c.simTurn = GetF("Simulate", "Turn", 0);
+    c.simLeftClick = GetI("Simulate", "LeftClick", 0) != 0; c.simRightClick = GetI("Simulate", "RightClick", 0) != 0;
+    for (int h = 0; h < 2; h++) {
+        char b[128]; float* v = c.simHand[h]; GetPrivateProfileStringA("Simulate", h ? "RightHand" : "LeftHand", "", b, sizeof b, IniPath().c_str());
+        c.simHandValid[h] = sscanf_s(b, "%f ,%f ,%f ,%f ,%f ,%f", v, v + 1, v + 2, v + 3, v + 4, v + 5) == 6;
+    }
     g_cfg = c;
 }
-void ConfigSaveFloat(const char* key, float v) {
-    char b[32]; sprintf_s(b, "%.4f", v); WritePrivateProfileStringA("VR", key, b, IniPath().c_str());
+void ConfigSaveFloat(const char* section, const char* key, float v) {
+    char b[32]; sprintf_s(b, "%g", v); WritePrivateProfileStringA(section, key, b, IniPath().c_str());
 }
 
 Mat4 operator*(const Mat4& a, const Mat4& b) {

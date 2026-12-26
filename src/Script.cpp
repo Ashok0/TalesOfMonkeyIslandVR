@@ -1,4 +1,4 @@
-// Over-the-shoulder camera. The game's logic is Lua, and so is this: a script of ours runs once per
+// Over-the-shoulder and first person camera. The game's logic is Lua, and so is this: a script of ours runs once per
 // frame inside the game's own Lua state, adds a camera to the scene and keeps it on top of the
 // engine's camera stack while the player walks around. Because it is a real game camera, walking
 // directions, mouse picking and hotspots all follow it. The game's cameras keep changing underneath
@@ -29,10 +29,39 @@ local function headingOf(player)
 end
 local function wrap(a) return (a + 180) % 360 - 180 end
 
+-- First person without a body: nothing of Guybrush may be drawn, neither he nor what is attached to him (hook, shadow).
+-- To the game he must stay visible, or it treats him as absent, so only draw them too small to see.
+local shrunk, attachedCheck = {}, 0
+local function belongsTo(name, player)
+    for i = 1, 5 do
+        if name == player then return true end
+        local parent = AgentGetParent(name)
+        if not parent then return false end
+        name = AgentGetName(parent)
+    end
+end
+local function showPlayer()
+    for name, scale in pairs(shrunk) do if AgentExists(name) then AgentSetProperty(name, 'Render Global Scale', scale) end end
+    shrunk, attachedCheck = {}, 0
+end
+local function shrinkPlayer(scene, player, dt)
+    attachedCheck = attachedCheck - dt
+    if attachedCheck > 0 then return end
+    attachedCheck = 0.1                         -- he may be handed something at any time
+    for _, agent in ipairs(SceneGetAgents(scene)) do
+        local name = type(agent) == 'string' and agent or AgentGetName(agent)
+        if not shrunk[name] and name ~= CAM and belongsTo(name, AgentGetName(player)) then
+            local scale = AgentGetProperty(name, 'Render Global Scale')
+            if scale then shrunk[name] = scale AgentSetProperty(name, 'Render Global Scale', 0.0001) end
+        end
+    end
+end
+
 local function stopWalking()
     if walking then walking = false DirectControl_Stop() end
 end
 local function release()
+    showPlayer()
     if following then
         following = false
         stopWalking()
@@ -167,14 +196,15 @@ local function hideInGrave(player)
     end
 end
 
-reg[5524822] = function(enabled, dt, turn, stickX, stickY, headYaw, wantDist, height, side, autoTurn)
+-- wantDist = 0: first person
+reg[5524822] = function(enabled, dt, turn, stickX, stickY, headYaw, wantDist, height, side, autoTurn, showBody)
     markFade()
     hideInventoryDimmer()
     local mode = Game_GetMode()
     local player, scene = Game_GetPlayer(), Game_GetScene()
     hideInGrave(player)
     if enabled == 0 or not player or not scene or AgentIsHidden(player) or not PathAgentGetWalkBoxes(player) then release() keepView = false return '' end
-    if following and not AgentExists(CAM) then following, walking = false, false end    -- the scene was changed
+    if following and not AgentExists(CAM) then following, walking = false, false showPlayer() end    -- the scene was changed
 
     if mode == eModeDialog then
         if not following or not isRemark() then release() return '' end
@@ -229,20 +259,28 @@ reg[5524822] = function(enabled, dt, turn, stickX, stickY, headYaw, wantDist, he
     local k, ky = 1 - math.exp(-dt * 15), 1 - math.exp(-dt * 6)
     pos.x, pos.y, pos.z = pos.x + (p.x - pos.x) * k, pos.y + (p.y - pos.y) * ky, pos.z + (p.z - pos.z) * k
     local fx, fz = math.sin(math.rad(yaw)), math.cos(math.rad(yaw))
-    clickCheck = clickCheck - dt
-    if clickCheck <= 0 then
-        clickCheck, clickLimit = 0.1, clickableLimit(scene, player, p, fx, fz, side, height, wantDist)
+    if wantDist == 0 then
+        dist = 0
+        if showBody == 0 then shrinkPlayer(scene, player, dt) elseif next(shrunk) then showPlayer() end
+    else
+        if dist == 0 then dist, clickCheck = wantDist, 0 showPlayer() end           -- back from first person
+        clickCheck = clickCheck - dt
+        if clickCheck <= 0 then
+            clickCheck, clickLimit = 0.1, clickableLimit(scene, player, p, fx, fz, side, height, wantDist)
+        end
+        local free = math.min(freeDistance(player, p, fx, fz, side, wantDist), clickLimit)
+        dist = dist + (free - dist) * (1 - math.exp(-dt * (free < dist and 10 or 2)))
     end
-    local free = math.min(freeDistance(player, p, fx, fz, side, wantDist), clickLimit)
-    dist = dist + (free - dist) * (1 - math.exp(-dt * (free < dist and 10 or 2)))
     AgentSetWorldPos(CAM, Vector(pos.x - fx * dist - fz * side, pos.y + height, pos.z - fz * dist + fx * side))
     AgentSetWorldRot(CAM, Vector(0, yaw, 0))
-    return mode == eModeNavigate and 'walk' or 'hold'
+    local state = mode == eModeNavigate and 'walk' or 'hold'
+    if dist ~= 0 then return state end
+    return string.format('%s %f %f %f %f %d %s', state, pos.x, pos.y + height, pos.z, math.rad(yaw), DirectControl_IsMoving() and 1 or 0, AgentGetName(player))
 end
 )LUA";
 
 namespace script {
-bool walkMode;
+bool walkMode, firstPerson, moving; Vec3 eye; float eyeYaw; char player[64];
 static const int kRegistry = -10000, kFrameKey = 5524822;                          // LUA_REGISTRYINDEX, our function's slot
 static void** s_state;
 static int  (__cdecl* loadString)(void* L, const char* s);
@@ -269,7 +307,7 @@ static void LogError(void* L, const char* what) {
 }
 
 void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float headYawDegrees) {
-    static float retry; walkMode = false;
+    static float retry; walkMode = firstPerson = false;
     void* L = s_state ? *s_state : nullptr; if (!L) return;
     if (retry > 0) { retry -= dt; return; }
     rawGetI(L, kRegistry, kFrameKey);
@@ -279,11 +317,15 @@ void Frame(bool presenting, float dt, float turnDegrees, float stickX, float sti
         Log("Follow camera script loaded");
         rawGetI(L, kRegistry, kFrameKey);
     }
-    const float args[] = { presenting && g_cfg.followCamera ? 1.0f : 0.0f, dt, turnDegrees, stickX, stickY, headYawDegrees,
-                           g_cfg.followDistance, g_cfg.followHeight, g_cfg.followShoulder, g_cfg.followAutoTurn };
+    const bool first = g_cfg.firstPerson;                // the view never turns by itself then: that makes people sick
+    const float args[] = { presenting && (g_cfg.followCamera || first) ? 1.0f : 0.0f, dt, turnDegrees, stickX, stickY, headYawDegrees,
+                           first ? 0 : g_cfg.followDistance, first ? g_cfg.eyeHeight : g_cfg.followHeight, first ? 0 : g_cfg.followShoulder, first ? 0 : g_cfg.followAutoTurn, g_cfg.showBody && body::available ? 1.0f : 0.0f };
     for (float a : args) pushNumber(L, a);
     if (pcall(L, _countof(args), 1, 0)) { LogError(L, "Follow camera"); retry = 1; }   // e.g. a scene is half loaded
-    else { const char* s = toLString(L, -1, nullptr); walkMode = s && !strcmp(s, "walk"); }
+    else if (const char* s = toLString(L, -1, nullptr)) {
+        int m = 0; walkMode = !strncmp(s, "walk", 4);
+        firstPerson = sscanf_s(s, "%*s %f %f %f %f %d %63s", &eye.x, &eye.y, &eye.z, &eyeYaw, &m, player, (unsigned)sizeof player) == 6; moving = m != 0;
+    }
     setTop(L, -2);
 }
 }

@@ -32,6 +32,9 @@ struct Config {
     // Over-the-shoulder camera while walking around
     bool  followCamera   = true;
     float followDistance = 2.0f, followHeight = 1.6f, followShoulder = 0.45f;   // game units (about metres)
+    bool  firstPerson    = false;    // through his eyes instead of over his shoulder
+    float eyeHeight      = 1.55f;    // game units above the ground
+    bool  showBody       = true;     // his body and arms in first person
     float followAutoTurn = 45.0f;    // degrees/s with which the view swings round behind Guybrush
     float turnSpeed      = 120.0f;   // degrees/s, right stick or Q/E
     float snapTurn       = 0;        // degrees per flick, 0 = smooth
@@ -43,10 +46,12 @@ struct Config {
     int   simWidth = 1440, simHeight = 1440;
     float simX = 0, simY = 0, simZ = 0, simYaw = 0, simPitch = 0, simIpd = 0.064f;
     float simStickX = 0, simStickY = 0, simTurn = 0;
+    bool  simLeftClick = false, simRightClick = false;
+    float simHand[2][6]{}; bool simHandValid[2]{};   // x, y, z, yaw, pitch, roll
 };
 extern Config g_cfg;
 void ConfigLoad();
-void ConfigSaveFloat(const char* key, float v);
+void ConfigSaveFloat(const char* section, const char* key, float v);
 
 // ---- maths: row-major storage, row vectors (p' = p * M), right handed -------
 struct Vec3 { float x, y, z; };
@@ -96,10 +101,18 @@ namespace engine {                                      // Engine.cpp
     extern Mat4  uiFrame;                               // UI plane -> recentred tracking space (metres)
     extern float uiHalfW, uiHalfH;                      // metres
 }
+namespace body {                                        // Body.cpp
+    struct View { Mat4 rig, head, hand[2]; bool handValid[2], moving; char player[64]; };   // world space, game units; rig: the unmoved viewer
+    bool Install(uint8_t* animate, uint8_t* palette);
+    extern bool available;                              // false: hide all of him instead
+    void Begin(const View& view, float dt);             // before a frame is drawn in first person
+    void End();                                         // after it: the game gets its own pose back
+}
 namespace script {                                      // Script.cpp
     bool Install(uint8_t* run, uint8_t* top, uint8_t* str, uint8_t* num, uint8_t* raw, uint8_t* typ);
     // Once per frame, before the cameras are read. Turning right is positive, a head turned left is positive.
     void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float headYawDegrees);
+    extern bool firstPerson; extern Vec3 eye; extern float eyeYaw; extern bool moving; extern char player[64];   // in first person: where the view is (game units, radians) and whose
     extern bool walkMode;                               // the follow camera is on and Guybrush can be steered
 }
 namespace xr {                                          // OpenXR.cpp
@@ -112,4 +125,5 @@ namespace xr {                                          // OpenXR.cpp
     void EndFrame(bool haveImages);
     void SubmitFlat();                                  // splash/loading screens shown on a floating panel
     void Recenter();
+    extern Mat4 hand[2]; extern bool handValid[2];      // grip poses in recentred tracking space, metres
 }

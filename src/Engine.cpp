@@ -261,7 +261,7 @@ static bool Pressed(int vk) { static bool was[256]; bool d = (GetAsyncKeyState(v
 static bool HotKeys() {
     if (Pressed(VK_HOME)) xr::Recenter();
     float k = Pressed(VK_PRIOR) ? 1.1f : Pressed(VK_NEXT) ? 1 / 1.1f : 0;
-    if (k) { g_cfg.worldScale *= k; ConfigSaveFloat("WorldScale", g_cfg.worldScale); Log("WorldScale %g", g_cfg.worldScale); }
+    if (k) { g_cfg.worldScale *= k; ConfigSaveFloat("VR", "WorldScale", g_cfg.worldScale); Log("WorldScale %g", g_cfg.worldScale); }
     if (Pressed(VK_END)) g_cfg.levelHorizon = !g_cfg.levelHorizon;
     if (Pressed(VK_DELETE)) { g_cfg.followCamera = !g_cfg.followCamera; Log("Follow camera %s", g_cfg.followCamera ? "on" : "off"); }
     if (Pressed(VK_INSERT)) return true;                 // save both eye images and list the scenes
@@ -272,10 +272,10 @@ static bool HotKeys() {
 }
 
 // Sticks and keys -> follow camera. Runs before the cameras are read, so its result is in this frame.
-static void UpdateFollowCamera(const EyeView* eyes) {
+static float UpdateFollowCamera(const EyeView* eyes) {     // returns the time since the last frame
     static LARGE_INTEGER f, last; LARGE_INTEGER now; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&f);
     float dt = last.QuadPart ? std::min((float)(now.QuadPart - last.QuadPart) / f.QuadPart, 0.1f) : 0; last = now;
-    if (!eyes) { script::Frame(false, dt, 0, 0, 0, 0); return; }
+    if (!eyes) { script::Frame(false, dt, 0, 0, 0, 0); return dt; }
     float turn = fabsf(xr::turn) > 0.2f ? xr::turn : 0;
     if (GetForegroundWindow() == d3d::window) turn += (GetAsyncKeyState('E') & 0x8000 ? 1.0f : 0) - (GetAsyncKeyState('Q') & 0x8000 ? 1.0f : 0);
     turn = std::clamp(turn, -1.0f, 1.0f);
@@ -290,6 +290,21 @@ static void UpdateFollowCamera(const EyeView* eyes) {
     float x = xr::walkX, y = xr::walkY; if (x * x + y * y < 0.3f * 0.3f) x = y = 0;
     float l = sqrtf(x * x + y * y); if (l > 0) { x /= l; y /= l; }                  // the game has one walking speed
     script::Frame(true, dt, degrees, x * cosf(head) - y * sinf(head), y * cosf(head) + x * sinf(head), head * 57.29578f);
+    return dt;
+}
+
+// In first person his body follows the viewer's head and hands.
+static void PoseBody(const EyeView* eyes, float dt) {
+    if (!script::firstPerson || !g_cfg.showBody) return;
+    const float s = g_cfg.worldScale;
+    body::View v; strcpy_s(v.player, script::player); v.moving = script::moving;
+    v.rig = PoseToMatrix(0, cosf(script::eyeYaw / 2), 0, -sinf(script::eyeYaw / 2), script::eye);   // cameras look along -z
+    auto toWorld = [&](Mat4 m) { m.SetRow(3, m.Row(3) * s); return m * v.rig; };
+    Mat4 head = eyes[0].pose; head.SetRow(0, s_headRight); head.SetRow(1, Normalize(Cross(s_headBack, s_headRight))); head.SetRow(2, s_headBack);
+    head.SetRow(3, (eyes[0].pose.Row(3) + eyes[1].pose.Row(3)) * 0.5f);
+    v.head = toWorld(head);
+    for (int h = 0; h < 2; h++) { v.handValid[h] = xr::handValid[h]; if (v.handValid[h]) v.hand[h] = toWorld(xr::hand[h]); }
+    body::Begin(v, dt);
 }
 
 static bool __cdecl hkRenderFrame() {
@@ -297,9 +312,10 @@ static bool __cdecl hkRenderFrame() {
     bool dump = HotKeys();
     EyeView eyes[2];
     if (!xr::BeginFrame(eyes)) { UpdateFollowCamera(nullptr); return oRenderFrame(); }   // headset idle: Present shows the flat image
-    UpdateFollowCamera(eyes);
+    float dt = UpdateFollowCamera(eyes);
     CollectCameras(dump);
     s_headRight = Normalize(eyes[0].pose.Row(0) + eyes[1].pose.Row(0)); s_headBack = Normalize(eyes[0].pose.Row(2) + eyes[1].pose.Row(2));
+    PoseBody(eyes, dt);
     bool result = false; int got = 0;
     s_applying = true;
     for (int e = 0; e < 2; e++) {
@@ -309,6 +325,7 @@ static bool __cdecl hkRenderFrame() {
         got += d3d::capturedThisPass;
     }
     d3d::captureEye = -1; s_applying = false; d3d::MaskOff();
+    body::End();
     for (auto& o : s_over) {
         At<Mat4>(o.cam, CAM_VIEW) = o.savedView; At<Mat4>(o.cam, CAM_PROJ) = o.savedProj;
         memcpy(&At<float>(o.cam, CAM_FRUSTUM), o.savedPlanes, sizeof o.savedPlanes); At<bool>(o.cam, CAM_DOF) = o.savedDof;
@@ -346,6 +363,9 @@ bool Install() {
     getSceneCamera = (FnSceneCam)scam;
     if (!Hook(frame, &hkRenderFrame, &oRenderFrame) || !Hook(view, &hkUpdateView, &oUpdateView) || !Hook(proj, &hkUpdateProj, &oUpdateProj) || !Hook(screen, &hkScreenCam, &oScreenCam) ||
         !Hook(letter, &hkLetterbox, &oLetterbox) || !Hook(vrect, &hkViewportRect, &oViewportRect) || !Hook(bars, &hkDrawBars, &oDrawBars)) { Log("Engine hooks failed"); return false; }
+    // Optional: without these he is invisible in first person.
+    body::Install(Find("Animate",         "6A FF 68 ?? ?? ?? ?? 64 A1 00 00 00 00 50 64 89 25 00 00 00 00 51 56 8B F1 8B 46 44 3B 05 ?? ?? ?? ?? 0F 84 ?? ?? ?? ?? 8B 46 08 8B 48 5C 8B 49 5C"),
+                  Find("BonePalette",     "6A FF 68 ?? ?? ?? ?? 64 A1 00 00 00 00 50 64 89 25 00 00 00 00 81 EC AC 01 00 00 A1 ?? ?? ?? ?? 53 55 56 57 8B BC 24 CC 01 00 00 D9 47 0C 83 E0 FE"));
     // Optional: without these the game keeps its own cameras.
     script::Install(Find("LuaRun",        "50 51 E8 ?? ?? ?? ?? 83 C4 08 83 C6 04 85 C0 75 13 8B 15 ?? ?? ?? ?? 53 6A FF 53 52 E8"),
                     Find("LuaSetTop",     "8B 4C 24 08 8B 44 24 04 85 C9 78 37 8B 50 0C 03 C9 03 C9 03 C9 03 D1 39 50 08 73"),
