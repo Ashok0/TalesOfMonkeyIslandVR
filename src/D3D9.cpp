@@ -150,6 +150,9 @@ static LRESULT CALLBACK VrWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     bool uni = IsWindowUnicode(h) != 0;
     if (xr::active && ((m == WM_ACTIVATE && LOWORD(w) == WA_INACTIVE) || (m == WM_ACTIVATEAPP && !w)))
         return uni ? DefWindowProcW(h, m, w, l) : DefWindowProcA(h, m, w, l);
+    // The game hides its cursor when the desktop mouse leaves the window and shows it again on the next move.
+    // With a controller steering the mouse that makes the cursor flicker.
+    if (xr::active && m == WM_MOUSELEAVE) return 0;
     return uni ? CallWindowProcW(s_wndProc, h, m, w, l) : CallWindowProcA(s_wndProc, h, m, w, l);
 }
 

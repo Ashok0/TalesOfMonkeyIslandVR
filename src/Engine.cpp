@@ -79,7 +79,11 @@ static void* __cdecl hkScreenCam(const Mat4* proj) {
     s_screenSrc[n] = cam; s_screenCamCount++;
     uint8_t* copy = s_screenCams[n];
     memcpy(copy, cam, CAM_SIZE);
-    At<Mat4>(copy, CAM_PROJ) = *proj * s_clipToUi;
+    Mat4 m = *proj * s_clipToUi;
+    // The cursor lies exactly on the far plane. Pull everything in by more than the rounding error, or it is
+    // clipped in some frames and not in others while the head moves: it flickers.
+    for (auto& row : m.m) row[2] -= 1e-5f * row[3];
+    At<Mat4>(copy, CAM_PROJ) = m;
     return copy;
 }
 
