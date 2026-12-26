@@ -24,6 +24,8 @@ static void** s_sceneList; static uint32_t *s_width, *s_height;
 struct Override { void* cam; Mat4 view, proj; float planes[5][4]; Mat4 savedView, savedProj; float savedPlanes[5][4]; bool ui, savedDof; Mat4 anchor; };   // anchor: tracking space (game units) -> this scene's world
 static std::vector<Override> s_over;
 static bool s_applying;
+static float s_diorama;                                  // game units per metre behind the window, 0 = the world surrounds the viewer
+static float s_dioramaZoom;                              // these shots use a long lens: enlarges their picture
 
 static uint8_t* Find(const char* name, const char* sig) {
     static uint8_t* base = (uint8_t*)GetModuleHandleA(nullptr);
@@ -57,6 +59,10 @@ static const char* SceneName(void* scene) {              // engine string: buffe
 }
 
 static bool IsUiScene(void* scene) { return _strnicmp(SceneName(scene), "ui_", 3) == 0; }
+
+// The logos that open episode 1 float on a sea that exists only where the camera points. These shots are
+// filmed from afar: they cut off the first 18 units, everything else in this scene starts at the lens.
+static bool IsDioramaShot(void* scene, void* cam) { return _stricmp(SceneName(scene), "adv_ocean_demo.scene") == 0 && At<float>(cam, CAM_NEAR) > 5; }
 
 // Fades and tints: these keep their own camera so that they cover the whole eye.
 static bool IsOverlayScene(void* scene) { return _strnicmp(SceneName(scene), "fx_", 3) == 0; }
@@ -129,7 +135,7 @@ static Mat4 LevelAnchor(const Mat4& cam) {
 }
 
 static void CollectCameras(bool log) {
-    s_over.clear();
+    s_over.clear(); s_diorama = 0;
     void* main = nullptr;
     for (void* sc = *s_sceneList; sc; sc = At<void*>(sc, SCENE_NEXT)) {
         if (At<uint8_t>(sc, SCENE_HIDDEN)) continue;
@@ -150,7 +156,9 @@ static void CollectCameras(bool log) {
         if (dup) continue;
         if (!o.ui) {                                     // stacked 3D scenes each have their own world space
             Mat4 camWorld = InverseRigid(o.savedView);
-            o.anchor = g_cfg.levelHorizon ? LevelAnchor(camWorld) : camWorld;
+            // Scaled so that the near plane, where the game's picture starts, coincides with the window.
+            s_diorama = IsDioramaShot(sc, cam) ? At<float>(cam, CAM_NEAR) / g_cfg.uiDistance : 0;
+            o.anchor = g_cfg.levelHorizon && !s_diorama ? LevelAnchor(camWorld) : camWorld;
             main = cam;                                  // drawn last = on top
         }
         s_over.push_back(o);
@@ -163,6 +171,7 @@ static void CollectCameras(bool log) {
         px = o.savedProj.m[0][0]; py = o.savedProj.m[1][1];
         ui = InverseRigid(o.savedView) * InverseRigid(o.anchor);
     }
+    if (s_diorama) { s_dioramaZoom = 0.6f * px; px /= s_dioramaZoom; py /= s_dioramaZoom; }   // 62 degrees wide, like the loading screens
     // The UI plane fills exactly the game camera's own field of view, so what the game thinks
     // is under the cursor is also what lies behind the cursor from the default head position.
     uiHalfW = g_cfg.uiDistance * g_cfg.uiScale / px; uiHalfH = g_cfg.uiDistance * g_cfg.uiScale / py;
@@ -188,6 +197,8 @@ static void SetEye(const EyeView& eye) {
     for (auto& row : s_clipToUi.m) row[2] = row[3];
     s_clipToUi.m[2][2] += k; s_clipToUi.m[3][2] -= k;
     s_screenCamCount = 0;
+    if (s_diorama) d3d::MaskAround(InverseRigid(eye.pose) * ProjectionRH(eye.fov, 0.01f, 1000), uiHalfW / g_cfg.uiScale, uiHalfH / g_cfg.uiScale, g_cfg.uiDistance);
+    else d3d::MaskOff();
     for (auto& o : s_over) {
         float zn = std::min(At<float>(o.cam, CAM_NEAR), g_cfg.nearClip * s), zf = std::max(At<float>(o.cam, CAM_FAR), zn * 100);
         if (o.ui) {
@@ -196,6 +207,17 @@ static void SetEye(const EyeView& eye) {
         } else {
             o.view = InverseRigid(o.anchor) * toEye;
             o.proj = ProjectionRH(eye.fov, zn, zf);
+            if (s_diorama) {
+                Mat4 mini = eye.pose, zoom = Mat4::Identity(); mini.SetRow(3, mini.Row(3) * s_diorama);
+                zoom.m[0][0] = zoom.m[1][1] = s_dioramaZoom;
+                // The zoom is part of the projection because the engine expects a rigid view matrix.
+                o.view = InverseRigid(o.anchor) * InverseRigid(mini);
+                o.proj = mini * zoom * InverseRigid(mini) * o.proj;
+                // Clip at the window, which is not parallel to the eye: z' = k * depth behind the window.
+                const float k = 0.25f;
+                for (int i = 0; i < 4; i++) o.proj.m[i][2] = -k * mini.m[i][2];
+                o.proj.m[3][2] -= k * At<float>(o.cam, CAM_NEAR);
+            }
             PlanesFrom(o.view * o.proj, o.planes);
         }
         Apply(o);
@@ -252,7 +274,7 @@ static bool __cdecl hkRenderFrame() {
         result = oRenderFrame();
         got += d3d::capturedThisPass;
     }
-    d3d::captureEye = -1; s_applying = false;
+    d3d::captureEye = -1; s_applying = false; d3d::MaskOff();
     for (auto& o : s_over) {
         At<Mat4>(o.cam, CAM_VIEW) = o.savedView; At<Mat4>(o.cam, CAM_PROJ) = o.savedProj;
         memcpy(&At<float>(o.cam, CAM_FRUSTUM), o.savedPlanes, sizeof o.savedPlanes); At<bool>(o.cam, CAM_DOF) = o.savedDof;

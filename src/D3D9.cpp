@@ -53,12 +53,46 @@ static bool CreateEyeTargets() {
 }
 HANDLE SharedEyeHandle(int eye) { return s_shared[eye]; }
 
+// The viewer stands in a large black box whose front has a hole.
+struct MaskVertex { float x, y, z; };
+static MaskVertex s_mask[54]; static Mat4 s_maskClip; static bool s_masked; static IDirect3DStateBlock9* s_maskState;
+void MaskOff() { s_masked = false; }
+void MaskAround(const Mat4& toClip, float w, float h, float d) {
+    const float B = 100; int n = 0; d = -d;
+    auto quad = [&](MaskVertex a, MaskVertex b, MaskVertex c, MaskVertex e) { for (auto& v : { a, b, c, a, c, e }) s_mask[n++] = v; };
+    const MaskVertex in[4]{ { -w, -h, d }, { w, -h, d }, { w, h, d }, { -w, h, d } }, front[4]{ { -B, -B, d }, { B, -B, d }, { B, B, d }, { -B, B, d } }, back[4]{ { -B, -B, B }, { B, -B, B }, { B, B, B }, { -B, B, B } };
+    for (int i = 0; i < 4; i++) { int j = (i + 1) % 4; quad(front[i], front[j], in[j], in[i]); quad(front[i], front[j], back[j], back[i]); }
+    quad(back[0], back[1], back[2], back[3]);
+    s_maskClip = toClip; s_masked = true;
+}
+static void DrawMask(IDirect3DSurface9* target) {
+    if (!s_maskState && FAILED(device->CreateStateBlock(D3DSBT_ALL, &s_maskState))) return;
+    s_maskState->Capture();                              // the engine relies on its cached device state
+    IDirect3DSurface9 *rt = nullptr, *depth = nullptr; device->GetRenderTarget(0, &rt); device->GetDepthStencilSurface(&depth);
+    device->SetDepthStencilSurface(nullptr); device->SetRenderTarget(0, target);
+    const Mat4 id = Mat4::Identity();
+    device->SetTransform(D3DTS_WORLD, (const D3DMATRIX*)&id); device->SetTransform(D3DTS_VIEW, (const D3DMATRIX*)&id); device->SetTransform(D3DTS_PROJECTION, (const D3DMATRIX*)&s_maskClip);
+    device->SetVertexShader(nullptr); device->SetPixelShader(nullptr); device->SetFVF(D3DFVF_XYZ); device->SetTexture(0, nullptr);
+    device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1); device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TFACTOR);
+    device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1); device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TFACTOR);
+    device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE); device->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+    const DWORD rs[][2]{ { D3DRS_TEXTUREFACTOR, 0xFF000000 }, { D3DRS_LIGHTING, FALSE }, { D3DRS_FOGENABLE, FALSE }, { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FILLMODE, D3DFILL_SOLID },
+        { D3DRS_ZENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_SCISSORTESTENABLE, FALSE },
+        { D3DRS_CLIPPING, TRUE }, { D3DRS_CLIPPLANEENABLE, 0 }, { D3DRS_COLORWRITEENABLE, 0xF }, { D3DRS_SRGBWRITEENABLE, FALSE } };
+    for (auto& r : rs) device->SetRenderState((D3DRENDERSTATETYPE)r[0], r[1]);
+    if (SUCCEEDED(device->BeginScene())) { device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, _countof(s_mask) / 3, s_mask, sizeof s_mask[0]); device->EndScene(); }
+    device->SetRenderTarget(0, rt); device->SetDepthStencilSurface(depth);
+    s_maskState->Apply();
+    Release(rt); Release(depth);
+}
+
 static void CaptureBackBuffer(int eye) {
     IDirect3DSurface9* bb = nullptr;
     if (FAILED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb))) return;
     HRESULT h = device->StretchRect(bb, nullptr, s_surf[eye], nullptr, D3DTEXF_NONE);
     bb->Release();
     if (FAILED(h)) { static bool once; if (!once) Log("Eye capture failed: %08lX", h); once = true; return; }
+    if (s_masked) DrawMask(s_surf[eye]);
     capturedThisPass = true;
 }
 
@@ -132,7 +166,7 @@ static void FixParams(D3DPRESENT_PARAMETERS* pp) {
 }
 
 static HRESULT WINAPI hkReset(DEV d, D3DPRESENT_PARAMETERS* pp) {
-    if (d == device) { FixParams(pp); Release(s_mirror); }
+    if (d == device) { FixParams(pp); Release(s_mirror); Release(s_maskState); }
     HRESULT h = oReset(d, pp);
     Log("Device reset: %08lX", h);
     if (SUCCEEDED(h) && d == device && xr::active) engine::SetResolution(eyeW, eyeH);

@@ -58,6 +58,7 @@ Mouse and keyboard work as always; WASD is relative to the view. Settings are ex
 - The game was built for fixed cameras. Looking far away from the original view can reveal places where the
   artists built nothing.
 - In cutscenes you see the scene from where the game's camera is, so camera cuts and pans move you too.
+- The logos that open episode 1 are shown in a window, like a diorama, because nothing was built around them.
 - The follow camera moves closer when it would leave the area around the walkable floor. It does not know about
   walls or props as such, so it can still end up inside one now and then: turn the view, or press Delete.
 - The cursor only reaches the area the original camera sees, because that is where the game accepts clicks.

@@ -85,6 +85,9 @@ namespace d3d {                                         // D3D9.cpp
     void   FinishGpuWork();
     void   UpdateMirror(bool cropToWindow);
     void   DumpEyes();
+    // Blacks out everything around a rectangle in the z = -distance plane of the given space, in later captures.
+    void   MaskAround(const Mat4& toClip, float halfW, float halfH, float distance);
+    void   MaskOff();
     extern uint32_t eyeW, eyeH;
 }
 namespace engine {                                      // Engine.cpp
