@@ -53,8 +53,10 @@ RenderDelay = function(...)
     if following and Game_GetMode() == eModeNavigate then return end
     return orig.delay(...)
 end
--- Saved games must not know about our camera, so that they also load without the mod.
+local buried, leavingGrave = false, false        -- see hideInGrave
+-- Saved games must not know about our camera or a hidden Guybrush, so that they also load without the mod.
 SaveGame = function(...)
+    if buried then buried = false AgentHide(Game_GetPlayer(), false) end
     keepView = following
     release()
     if AgentExists(CAM) then
@@ -148,11 +150,29 @@ local function hideInventoryDimmer()
     if AgentExists(name) and AgentGetProperty(name, 'Text Background') then AgentSetProperty(name, 'Text Background', false) end
 end
 
+-- Episode 5 starts with Guybrush in his grave, while his model waits in plain sight next to the grog machine, where only
+-- the original camera does not look. The scene that lets him out first puts him under the dirt: show him from there on.
+local function hideInGrave(player)
+    local dirt = 'obj_dirtGraveGuybrush'
+    if not player or not AgentExists(dirt) then buried, leavingGrave = false, false return end
+    if LogicGet('bEscapedGrave') then leavingGrave = true
+    elseif Game_GetMode() == eModeCloseUp then leavingGrave = false                  -- waiting for a click
+    elseif not leavingGrave then
+        local grave, head = AgentGetWorldPos(dirt), AgentGetWorldPos(player, 'Head')
+        leavingGrave = head.y < grave.y and VectorDistance(head, grave) < 2
+    end
+    if buried == leavingGrave then
+        buried = not leavingGrave
+        AgentHide(player, buried)
+    end
+end
+
 reg[5524822] = function(enabled, dt, turn, stickX, stickY, headYaw, wantDist, height, side, autoTurn)
     markFade()
     hideInventoryDimmer()
     local mode = Game_GetMode()
     local player, scene = Game_GetPlayer(), Game_GetScene()
+    hideInGrave(player)
     if enabled == 0 or not player or not scene or AgentIsHidden(player) or not PathAgentGetWalkBoxes(player) then release() keepView = false return '' end
     if following and not AgentExists(CAM) then following, walking = false, false end    -- the scene was changed
 
