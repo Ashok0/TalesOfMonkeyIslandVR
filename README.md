@@ -31,25 +31,35 @@ Without a headset the game simply runs as normal. `TomiVR.log` next to the exe s
 | Home | Recentre |
 | Page Up / Page Down | World scale (saved) |
 | End | Level horizon on/off |
+| Q / E | Turn the view left / right while walking around |
+| Delete | Follow camera on/off (until the game is closed) |
 | Insert | Save both eye images as `TomiVR_left.bmp` / `TomiVR_right.bmp` |
 
 | Controller | Action |
 | --- | --- |
 | Point | Move the cursor |
 | Trigger | Click |
-| Stick | Walk (WASD) |
+| Left stick | Walk, in the direction you look |
+| Right stick | Turn the view |
 | Grip | Run (Shift) |
 | A / X | Inventory |
 | B / Y | Menu (Esc) |
 | Stick click | Recentre |
 
-Mouse and keyboard work as always. Settings are explained in `TomiVR.ini`.
+While you walk around, the view follows Guybrush over his shoulder instead of cutting between the game's fixed
+cameras. Cutscenes, conversations and close-ups keep the cameras their directors chose. Where Guybrush is not being
+walked around, both sticks act as WASD. Distance, height, shoulder and turning are in the `[Camera]` section of
+`TomiVR.ini`; `Follow=0` brings the fixed cameras back.
+
+Mouse and keyboard work as always; WASD is relative to the view. Settings are explained in `TomiVR.ini`.
 
 ## Good to know
 
 - The game was built for fixed cameras. Looking far away from the original view can reveal places where the
   artists built nothing.
-- You see the scene from where the game's camera is, so camera cuts and pans move you too.
+- In cutscenes you see the scene from where the game's camera is, so camera cuts and pans move you too.
+- The follow camera moves closer when it would leave the area around the walkable floor. It does not know about
+  walls or props as such, so it can still end up inside one now and then: turn the view, or press Delete.
 - The cursor only reaches the area the original camera sees, because that is where the game accepts clicks.
   The cursor, menus and text lie on a plane that covers exactly this area, so in zoomed-in shots text is small.
   `UIScale` enlarges it, but the cursor then no longer lines up with objects in the scene.
@@ -64,10 +74,13 @@ Mouse and keyboard work as always. Settings are explained in `TomiVR.ini`.
 | `src/dllmain.cpp` | `d3d9.dll` proxy entry points, crash logging |
 | `src/D3D9.cpp` | Upgrades the game to D3D9Ex, shares the eye images with D3D11, mirror window |
 | `src/Engine.cpp` | Finds engine functions by signature, renders each frame once per eye with replaced cameras |
+| `src/Script.cpp` | Follow camera: a Lua script that runs inside the game's own scripting engine |
 | `src/OpenXR.cpp` | Session, head tracking, controllers, submission |
 | `src/Common.*` | Settings, logging, matrices |
 
 The engine's cameras are changed only while drawing and restored afterwards, so game logic never sees the headset.
+The follow camera is the exception: it is a real camera in the scene, on top of the game's camera stack, so that walking
+and clicking match what you see. It is taken out of the stack before the game saves.
 To work without a headset, set `[Simulate] Enabled=1` and press Insert to save what each eye sees.
 
 Third-party: MinHook (BSD 2-clause) and the Khronos OpenXR loader (Apache 2.0).

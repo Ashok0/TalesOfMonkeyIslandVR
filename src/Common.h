@@ -29,6 +29,12 @@ struct Config {
     bool  depthOfField   = false;
     float resolutionScale = 1.0f;    // multiplies the runtime's recommended eye size
     float nearClip       = 0.05f;    // metres
+    // Over-the-shoulder camera while walking around
+    bool  followCamera   = true;
+    float followDistance = 2.0f, followHeight = 1.6f, followShoulder = 0.45f;   // game units (about metres)
+    float followAutoTurn = 45.0f;    // degrees/s with which the view swings round behind Guybrush
+    float turnSpeed      = 120.0f;   // degrees/s, right stick or Q/E
+    float snapTurn       = 0;        // degrees per flick, 0 = smooth
     bool  controllers    = true;
     int   keyInventory   = 'I';
     int   keyMenu        = VK_ESCAPE;
@@ -36,6 +42,7 @@ struct Config {
     bool  simulate       = false;
     int   simWidth = 1440, simHeight = 1440;
     float simX = 0, simY = 0, simZ = 0, simYaw = 0, simPitch = 0, simIpd = 0.064f;
+    float simStickX = 0, simStickY = 0, simTurn = 0;
 };
 extern Config g_cfg;
 void ConfigLoad();
@@ -86,7 +93,14 @@ namespace engine {                                      // Engine.cpp
     extern Mat4  uiFrame;                               // UI plane -> recentred tracking space (metres)
     extern float uiHalfW, uiHalfH;                      // metres
 }
+namespace script {                                      // Script.cpp
+    bool Install(uint8_t* run, uint8_t* top, uint8_t* str, uint8_t* num, uint8_t* raw, uint8_t* typ);
+    // Once per frame, before the cameras are read. Turning right is positive, a head turned left is positive.
+    void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float headYawDegrees);
+    extern bool walkMode;                               // the follow camera is on and Guybrush can be steered
+}
 namespace xr {                                          // OpenXR.cpp
+    extern float walkX, walkY, turn;                    // sticks, -1..1, only while script::walkMode
     bool Init();                                        // instance + system; gives the eye size
     bool AttachDevice();                                // session + swapchains, after the D3D9 device exists
     extern bool active;                                 // Init succeeded

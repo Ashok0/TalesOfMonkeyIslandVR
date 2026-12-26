@@ -204,6 +204,7 @@ static bool HotKeys() {
     float k = Pressed(VK_PRIOR) ? 1.1f : Pressed(VK_NEXT) ? 1 / 1.1f : 0;
     if (k) { g_cfg.worldScale *= k; ConfigSaveFloat("WorldScale", g_cfg.worldScale); Log("WorldScale %g", g_cfg.worldScale); }
     if (Pressed(VK_END)) g_cfg.levelHorizon = !g_cfg.levelHorizon;
+    if (Pressed(VK_DELETE)) { g_cfg.followCamera = !g_cfg.followCamera; Log("Follow camera %s", g_cfg.followCamera ? "on" : "off"); }
     if (Pressed(VK_INSERT)) return true;                 // save both eye images and list the scenes
     if (g_cfg.simulate) {                                // scripted testing: re-read the pose, dump on request
         static int n; if (++n % 15 == 0) { ConfigLoad(); return DeleteFileA((g_dir + "TomiVR.dump").c_str()) != 0; }
@@ -211,11 +212,33 @@ static bool HotKeys() {
     return false;
 }
 
+// Sticks and keys -> follow camera. Runs before the cameras are read, so its result is in this frame.
+static void UpdateFollowCamera(const EyeView* eyes) {
+    static LARGE_INTEGER f, last; LARGE_INTEGER now; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&f);
+    float dt = last.QuadPart ? std::min((float)(now.QuadPart - last.QuadPart) / f.QuadPart, 0.1f) : 0; last = now;
+    if (!eyes) { script::Frame(false, dt, 0, 0, 0, 0); return; }
+    float turn = fabsf(xr::turn) > 0.2f ? xr::turn : 0;
+    if (GetForegroundWindow() == d3d::window) turn += (GetAsyncKeyState('E') & 0x8000 ? 1.0f : 0) - (GetAsyncKeyState('Q') & 0x8000 ? 1.0f : 0);
+    turn = std::clamp(turn, -1.0f, 1.0f);
+    float degrees = turn * g_cfg.turnSpeed * dt;
+    if (g_cfg.snapTurn > 0) {
+        static bool armed = true; degrees = 0;
+        if (armed && fabsf(turn) > 0.7f) { degrees = turn > 0 ? g_cfg.snapTurn : -g_cfg.snapTurn; armed = false; }
+        if (fabsf(turn) < 0.4f) armed = true;
+    }
+    // Forward on the stick is where you look, not where the camera points.
+    Vec3 back = eyes[0].pose.Row(2); float head = back.x * back.x + back.z * back.z > 0.01f ? atan2f(back.x, back.z) : 0;
+    float x = xr::walkX, y = xr::walkY; if (x * x + y * y < 0.3f * 0.3f) x = y = 0;
+    float l = sqrtf(x * x + y * y); if (l > 0) { x /= l; y /= l; }                  // the game has one walking speed
+    script::Frame(true, dt, degrees, x * cosf(head) - y * sinf(head), y * cosf(head) + x * sinf(head), head * 57.29578f);
+}
+
 static bool __cdecl hkRenderFrame() {
     if (!xr::active) return oRenderFrame();
     bool dump = HotKeys();
     EyeView eyes[2];
-    if (!xr::BeginFrame(eyes)) return oRenderFrame();    // headset idle: Present shows the flat image
+    if (!xr::BeginFrame(eyes)) { UpdateFollowCamera(nullptr); return oRenderFrame(); }   // headset idle: Present shows the flat image
+    UpdateFollowCamera(eyes);
     CollectCameras(dump);
     bool result = false; int got = 0;
     s_applying = true;
@@ -263,6 +286,13 @@ bool Install() {
     getSceneCamera = (FnSceneCam)scam;
     if (!Hook(frame, &hkRenderFrame, &oRenderFrame) || !Hook(view, &hkUpdateView, &oUpdateView) || !Hook(proj, &hkUpdateProj, &oUpdateProj) || !Hook(screen, &hkScreenCam, &oScreenCam) ||
         !Hook(letter, &hkLetterbox, &oLetterbox) || !Hook(vrect, &hkViewportRect, &oViewportRect) || !Hook(bars, &hkDrawBars, &oDrawBars)) { Log("Engine hooks failed"); return false; }
+    // Optional: without these the game keeps its own cameras.
+    script::Install(Find("LuaRun",        "50 51 E8 ?? ?? ?? ?? 83 C4 08 83 C6 04 85 C0 75 13 8B 15 ?? ?? ?? ?? 53 6A FF 53 52 E8"),
+                    Find("LuaSetTop",     "8B 4C 24 08 8B 44 24 04 85 C9 78 37 8B 50 0C 03 C9 03 C9 03 C9 03 D1 39 50 08 73"),
+                    Find("LuaToLString",  "56 8B 74 24 08 57 8B 7C 24 10 8B CF 8B D6 E8 ?? ?? ?? ?? 83 78 04 04 74 3E"),
+                    Find("LuaPushNumber", "8B 44 24 04 D9 44 24 08 8B 48 08 D9 19 C7 41 04 03 00 00 00 83 40 08 08 C3"),
+                    Find("LuaRawGetI",    "8B 4C 24 08 56 8B 74 24 08 8B D6 E8 ?? ?? ?? ?? 8B 4C 24 10 8B 10 51 52 E8 ?? ?? ?? ?? 8B 4E 08 8B 10 89 11"),
+                    Find("LuaType",       "8B 4C 24 08 8B 54 24 04 E8 ?? ?? ?? ?? 3D ?? ?? ?? ?? 75 04 83 C8 FF C3 8B 40 04 C3"));
     state = 1; return true;
 }
 }

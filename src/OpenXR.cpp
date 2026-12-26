@@ -7,7 +7,7 @@
 #include <openxr/openxr_platform.h>
 
 namespace xr {
-bool active;
+bool active; float walkX, walkY, turn;
 static XrInstance s_inst; static XrSystemId s_sys; static XrSession s_session; static XrSpace s_local, s_viewSpace;
 static XrSessionState s_state = XR_SESSION_STATE_UNKNOWN; static bool s_running, s_inFrame, s_render;
 static ID3D11Device* s_dev; static ID3D11DeviceContext* s_ctx; static ID3D11Texture2D* s_shared[2];
@@ -88,7 +88,7 @@ static void MoveMouse(int x, int y) {
     i.mi.dx = (LONG)(((x - vx) * 65536LL + 32768) / std::max(vw, 1)); i.mi.dy = (LONG)(((y - vy) * 65536LL + 32768) / std::max(vh, 1));
     SendInput(1, &i, sizeof i);
 }
-static void ReleaseAll() { Mouse(false); for (int k : std::initializer_list<int>{ 'W', 'A', 'S', 'D', VK_SHIFT, g_cfg.keyInventory, g_cfg.keyMenu }) Key(k, false); }
+static void ReleaseAll() { walkX = walkY = turn = 0; Mouse(false); for (int k : std::initializer_list<int>{ 'W', 'A', 'S', 'D', VK_SHIFT, g_cfg.keyInventory, g_cfg.keyMenu }) Key(k, false); }
 
 static void Update() {
     if (!set || !g_cfg.controllers) return;
@@ -109,8 +109,13 @@ static void Update() {
         }
     }
     Mouse(std::max(F(click, 0), F(click, 1)) > 0.6f);
-    float x = 0, y = 0;
-    for (int h = 0; h < 2; h++) { XrActionStateGetInfo g{ XR_TYPE_ACTION_STATE_GET_INFO, nullptr, move, hand[h] }; XrActionStateVector2f s{ XR_TYPE_ACTION_STATE_VECTOR2F }; if (XR_SUCCEEDED(xrGetActionStateVector2f(s_session, &g, &s)) && s.isActive) { x += s.currentState.x; y += s.currentState.y; } }
+    float x = 0, y = 0, sx[2]{}, sy[2]{};
+    for (int h = 0; h < 2; h++) { XrActionStateGetInfo g{ XR_TYPE_ACTION_STATE_GET_INFO, nullptr, move, hand[h] }; XrActionStateVector2f s{ XR_TYPE_ACTION_STATE_VECTOR2F }; if (XR_SUCCEEDED(xrGetActionStateVector2f(s_session, &g, &s)) && s.isActive) { sx[h] = s.currentState.x; sy[h] = s.currentState.y; } }
+    // Walking around: left stick steers Guybrush in any direction, right stick turns the view.
+    // Everywhere else both sticks are the arrow keys of the game.
+    const bool walk = script::walkMode;
+    walkX = walk ? sx[0] : 0; walkY = walk ? sy[0] : 0; turn = walk ? sx[1] : 0;
+    if (!walk) { x = sx[0] + sx[1]; y = sy[0] + sy[1]; }
     Key('D', x > 0.5f); Key('A', x < -0.5f); Key('W', y > 0.5f); Key('S', y < -0.5f);
     Key(VK_SHIFT, std::max(F(run, 0), F(run, 1)) > 0.6f);
     Key(g_cfg.keyInventory, Bo(inventory)); Key(g_cfg.keyMenu, Bo(menu));
@@ -209,6 +214,7 @@ static bool CopyEye(int i, int src) {
 
 bool BeginFrame(EyeView eyes[2]) {
     if (g_cfg.simulate) {
+        walkX = g_cfg.simStickX; walkY = g_cfg.simStickY; turn = g_cfg.simTurn;
         const float r = 3.14159265f / 180, y = g_cfg.simYaw * r, p = g_cfg.simPitch * r;
         Mat4 head = PoseToMatrix(sinf(p / 2), 0, 0, cosf(p / 2), { 0, 0, 0 }) * PoseToMatrix(0, sinf(y / 2), 0, cosf(y / 2), { g_cfg.simX, g_cfg.simY, g_cfg.simZ });
         for (int i = 0; i < 2; i++) {

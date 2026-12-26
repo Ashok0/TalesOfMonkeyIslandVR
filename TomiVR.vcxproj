@@ -77,6 +77,7 @@ copy /Y "$(ProjectDir)TomiVR.ini" "$(OutDir)" &gt;nul</Command>
     <ClCompile Include="src\D3D9.cpp" />
     <ClCompile Include="src\Engine.cpp" />
     <ClCompile Include="src\OpenXR.cpp" />
+    <ClCompile Include="src\Script.cpp" />
     <ClCompile Include="src\dllmain.cpp" />
     <ClCompile Include="third_party\minhook\src\buffer.c"><LanguageStandard_C>Default</LanguageStandard_C></ClCompile>
     <ClCompile Include="third_party\minhook\src\hook.c"><LanguageStandard_C>Default</LanguageStandard_C></ClCompile>

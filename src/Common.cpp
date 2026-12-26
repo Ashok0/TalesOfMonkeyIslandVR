@@ -34,6 +34,13 @@ void ConfigLoad() {
     c.depthOfField    = GetI("VR", "DepthOfField", c.depthOfField) != 0;
     c.resolutionScale = std::clamp(GetF("VR", "ResolutionScale", c.resolutionScale), 0.25f, 2.0f);
     c.nearClip        = std::clamp(GetF("VR", "NearClip", c.nearClip), 0.005f, 1.0f);
+    c.followCamera    = GetI("Camera", "Follow", c.followCamera) != 0;
+    c.followDistance  = std::clamp(GetF("Camera", "Distance", c.followDistance), 1.0f, 10.0f);
+    c.followHeight    = std::clamp(GetF("Camera", "Height", c.followHeight), 0.2f, 5.0f);
+    c.followShoulder  = std::clamp(GetF("Camera", "Shoulder", c.followShoulder), -2.0f, 2.0f);
+    c.followAutoTurn  = std::clamp(GetF("Camera", "AutoTurn", c.followAutoTurn), 0.0f, 360.0f);
+    c.turnSpeed       = std::clamp(GetF("Camera", "TurnSpeed", c.turnSpeed), 10.0f, 360.0f);
+    c.snapTurn        = std::clamp(GetF("Camera", "SnapTurn", c.snapTurn), 0.0f, 90.0f);
     c.controllers     = GetI("Input", "Controllers", c.controllers) != 0;
     c.keyInventory    = GetI("Input", "InventoryKey", c.keyInventory);
     c.keyMenu         = GetI("Input", "MenuKey", c.keyMenu);
@@ -43,6 +50,7 @@ void ConfigLoad() {
     c.simX = GetF("Simulate", "X", 0); c.simY = GetF("Simulate", "Y", 0); c.simZ = GetF("Simulate", "Z", 0);
     c.simYaw = GetF("Simulate", "YawDegrees", 0); c.simPitch = GetF("Simulate", "PitchDegrees", 0);
     c.simIpd = GetF("Simulate", "IPD", c.simIpd);
+    c.simStickX = GetF("Simulate", "StickX", 0); c.simStickY = GetF("Simulate", "StickY", 0); c.simTurn = GetF("Simulate", "Turn", 0);
     g_cfg = c;
 }
 void ConfigSaveFloat(const char* key, float v) {
