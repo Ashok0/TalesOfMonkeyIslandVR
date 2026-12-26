@@ -141,8 +141,16 @@ local function markFade()
     end
 end
 
+-- The inventory dims the game with the same kind of background, a gray rectangle in mid-air here. Leave out only that
+-- background: the object itself may also keep clicks away from the scene.
+local function hideInventoryDimmer()
+    local name = 'ui_inventory_fadeOutBlocker'
+    if AgentExists(name) and AgentGetProperty(name, 'Text Background') then AgentSetProperty(name, 'Text Background', false) end
+end
+
 reg[5524822] = function(enabled, dt, turn, stickX, stickY, headYaw, wantDist, height, side, autoTurn)
     markFade()
+    hideInventoryDimmer()
     local mode = Game_GetMode()
     local player, scene = Game_GetPlayer(), Game_GetScene()
     if enabled == 0 or not player or not scene or AgentIsHidden(player) or not PathAgentGetWalkBoxes(player) then release() keepView = false return '' end
