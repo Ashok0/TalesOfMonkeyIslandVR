@@ -130,7 +130,19 @@ local function clickableLimit(scene, player, p, fx, fz, side, height, want)
 end
 local clickLimit, clickCheck = 10, 0
 
+-- Fades are the black background of a text that just covers the screen. Text has a virtual screen of 1920 x 1080;
+-- a slightly different one tells the renderer (hkScreenCam) to fill the whole view with this one.
+local function markFade()
+    if not AgentExists('ui_overlay') then return end
+    local size = AgentGetProperty('ui_overlay', 'Text Reference Screen Size')
+    if size and size.y == 1080 then
+        size.x, size.y = size.x * 1084 / 1080, 1084
+        AgentSetProperty('ui_overlay', 'Text Reference Screen Size', size)
+    end
+end
+
 reg[5524822] = function(enabled, dt, turn, stickX, stickY, headYaw, wantDist, height, side, autoTurn)
+    markFade()
     local mode = Game_GetMode()
     local player, scene = Game_GetPlayer(), Game_GetScene()
     if enabled == 0 or not player or not scene or AgentIsHidden(player) or not PathAgentGetWalkBoxes(player) then release() keepView = false return '' end

@@ -21,7 +21,7 @@ using FnSceneCam = void**(__fastcall*)(void* scene, void*, void** out);
 static FnRenderFrame oRenderFrame; static FnCam oUpdateView, oUpdateProj; static FnSceneCam getSceneCamera;
 static void** s_sceneList; static uint32_t *s_width, *s_height;
 
-struct Override { void* cam; Mat4 view, proj; float planes[5][4]; Mat4 savedView, savedProj; float savedPlanes[5][4]; bool ui, savedDof; Mat4 anchor; };   // anchor: tracking space (game units) -> this scene's world
+struct Override { void* cam; Mat4 view, proj; float planes[5][4]; Mat4 savedView, savedProj; float savedPlanes[5][4]; bool ui, menu, savedDof; Mat4 anchor; };   // anchor: tracking space (game units) -> this scene's world
 static std::vector<Override> s_over;
 static bool s_applying;
 static float s_diorama;                                  // game units per metre behind the window, 0 = the world surrounds the viewer
@@ -71,7 +71,7 @@ static bool IsOverlayScene(void* scene) { return _strnicmp(SceneName(scene), "fx
 // Hand out copies whose projection continues onto the UI plane. (Copies, because the engine
 // caches these cameras by matrix and ours change with every head movement.)
 using FnScreenCam = void*(__cdecl*)(const Mat4* proj);
-static FnScreenCam oScreenCam; static Mat4 s_clipToUi;
+static FnScreenCam oScreenCam; static Mat4 s_clipToUi, s_clipToView; static bool s_menuOpen;
 enum { CAM_SIZE = 0x248, SCREEN_CAMS = 1024 };
 static uint8_t s_screenCams[SCREEN_CAMS][CAM_SIZE]; static void* s_screenSrc[SCREEN_CAMS]; static int s_screenCamCount;
 static void* __cdecl hkScreenCam(const Mat4* proj) {
@@ -85,7 +85,11 @@ static void* __cdecl hkScreenCam(const Mat4* proj) {
     s_screenSrc[n] = cam; s_screenCamCount++;
     uint8_t* copy = s_screenCams[n];
     memcpy(copy, cam, CAM_SIZE);
-    Mat4 m = *proj * s_clipToUi;
+    // The black card that dims the game behind the menu is the only thing drawn there on a virtual screen of 600 lines:
+    // text has 1080, the cursor those of the window. Should these be 600 too, its depth offset is still -0, not 0.
+    bool dimmer = s_menuOpen && fabsf(proj->m[1][1] * 600 - 2) < 1e-3f && !std::signbit(proj->m[3][2]);
+    bool fade = fabsf(proj->m[1][1] * 1084 - 2) < 1e-3f && proj->m[2][2] < 0.5f;       // marked by the script; text has a depth range of 100
+    Mat4 m = *proj * (dimmer || fade ? s_clipToView : s_clipToUi);
     // The cursor lies exactly on the far plane. Pull everything in by more than the rounding error, or it is
     // clipped in some frames and not in others while the head moves: it flickers.
     for (auto& row : m.m) row[2] -= 1e-5f * row[3];
@@ -142,7 +146,7 @@ static void CollectCameras(bool log) {
         void* cam = nullptr; getSceneCamera(sc, nullptr, &cam);
         if (!cam) { if (log) Log("scene '%s' has no camera", SceneName(sc)); continue; }
         oUpdateView(cam, nullptr); oUpdateProj(cam, nullptr);
-        Override o{}; o.cam = cam; o.ui = IsUiScene(sc);
+        Override o{}; o.cam = cam; o.ui = IsUiScene(sc); o.menu = _stricmp(SceneName(sc), "ui_menu.scene") == 0;
         o.savedView = At<Mat4>(cam, CAM_VIEW); o.savedProj = At<Mat4>(cam, CAM_PROJ);
         memcpy(o.savedPlanes, &At<float>(cam, CAM_FRUSTUM), sizeof o.savedPlanes);
         if (log) {
@@ -178,24 +182,53 @@ static void CollectCameras(bool log) {
     uiFrame = ui;
 }
 
-static void SetEye(const EyeView& eye) {
+// Original clip space -> flat plane in front of the viewer -> eye clip space. Sizes in metres.
+static Mat4 ClipToPlane(const EyeView& eye, const Mat4& toEye, Mat4 frame, float halfW, float halfH, float distance) {
     const float s = g_cfg.worldScale;
-    Mat4 pose = eye.pose; pose.SetRow(3, pose.Row(3) * s);
-    Mat4 toEye = InverseRigid(pose);
-    // Original clip space -> flat plane in front of the viewer -> eye clip space.
     Mat4 plane{};
-    plane.m[0][0] = uiHalfW * s; plane.m[1][1] = uiHalfH * s;
-    plane.m[3][2] = -g_cfg.uiDistance * s; plane.m[3][3] = 1;
-    Mat4 frame = uiFrame; frame.SetRow(3, frame.Row(3) * s);
-    s_clipToUi = plane * frame * toEye * ProjectionRH(eye.fov, g_cfg.nearClip * s, 1000 * s);
+    plane.m[0][0] = halfW * s; plane.m[1][1] = halfH * s;
+    plane.m[3][2] = -distance * s; plane.m[3][3] = 1;
+    frame.SetRow(3, frame.Row(3) * s);
+    Mat4 m = plane * frame * toEye * ProjectionRH(eye.fov, g_cfg.nearClip * s, 1000 * s);
     // Uniform scale: same picture, but w keeps its original magnitude (some shaders use it).
-    for (auto& row : s_clipToUi.m) for (float& v : row) v /= g_cfg.uiDistance * s;
+    for (auto& row : m.m) for (float& v : row) v /= distance * s;
     // Depth: z' = w' - k(w - z). At any pixel all UI elements lie at the same distance on the plane,
     // so this keeps the engine's draw order, and also its far clipping: menus park unwanted
     // black backdrops just beyond the far plane.
     const float k = 0.25f;
-    for (auto& row : s_clipToUi.m) row[2] = row[3];
-    s_clipToUi.m[2][2] += k; s_clipToUi.m[3][2] -= k;
+    for (auto& row : m.m) row[2] = row[3];
+    m.m[2][2] += k; m.m[3][2] -= k;
+    return m;
+}
+
+// The UI plane, moved close by, turned to where the viewer looks and enlarged to fill the view (t = 0), or anything
+// between that and its normal place (t = 1).
+static Vec3 s_headRight, s_headBack;                    // of both eyes together: some headsets have canted displays
+static Mat4 ClipToView(const EyeView& eye, const Mat4& toEye, float t) {
+    const float height = uiHalfH / g_cfg.uiDistance, full = std::max(height, 1.7f), close = std::min(g_cfg.uiDistance, 0.75f);
+    float distance = close * powf(g_cfg.uiDistance / close, t), halfH = distance * full * powf(height / full, t);
+    Vec3 back = Normalize(s_headBack * (1 - t) + uiFrame.Row(2) * t), up = Normalize(Cross(back, s_headRight * (1 - t) + uiFrame.Row(0) * t));
+    Mat4 frame = uiFrame; frame.SetRow(0, Cross(up, back)); frame.SetRow(1, up); frame.SetRow(2, back);
+    return ClipToPlane(eye, toEye, frame, halfH * uiHalfW / uiHalfH, halfH, distance);
+}
+
+// Between game and menu the camera flies through flat layers of bamboo (z = -75 to 34, the same in all episodes),
+// which only just cover a 16:9 screen. Fill the view with them until the menu itself comes into sight.
+static Mat4 MenuProjection(const Override& o, const EyeView& eye, const Mat4& toEye) {
+    float t = std::clamp((InverseRigid(o.savedView).m[3][2] + 20) / 32, 0.0f, 1.0f);
+    Mat4 proj = o.savedProj * ClipToView(eye, toEye, t * t * (3 - 2 * t));
+    // For one frame before the flight the camera is already at its end, with a default lens. Clip that flash.
+    if (o.savedProj.m[1][1] < 1.9f) for (auto& row : proj.m) row[2] = 2 * row[3];
+    return proj;
+}
+
+static void SetEye(const EyeView& eye) {
+    const float s = g_cfg.worldScale;
+    Mat4 pose = eye.pose; pose.SetRow(3, pose.Row(3) * s);
+    Mat4 toEye = InverseRigid(pose);
+    s_clipToUi = ClipToPlane(eye, toEye, uiFrame, uiHalfW, uiHalfH, g_cfg.uiDistance);
+    s_clipToView = ClipToView(eye, toEye, 0);
+    s_menuOpen = false; for (auto& o : s_over) s_menuOpen |= o.menu;
     s_screenCamCount = 0;
     if (s_diorama) d3d::MaskAround(InverseRigid(eye.pose) * ProjectionRH(eye.fov, 0.01f, 1000), uiHalfW / g_cfg.uiScale, uiHalfH / g_cfg.uiScale, g_cfg.uiDistance);
     else d3d::MaskOff();
@@ -203,7 +236,7 @@ static void SetEye(const EyeView& eye) {
         float zn = std::min(At<float>(o.cam, CAM_NEAR), g_cfg.nearClip * s), zf = std::max(At<float>(o.cam, CAM_FAR), zn * 100);
         if (o.ui) {
             o.view = o.savedView;
-            o.proj = o.savedProj * s_clipToUi;
+            o.proj = o.menu ? MenuProjection(o, eye, toEye) : o.savedProj * s_clipToUi;
         } else {
             o.view = InverseRigid(o.anchor) * toEye;
             o.proj = ProjectionRH(eye.fov, zn, zf);
@@ -266,6 +299,7 @@ static bool __cdecl hkRenderFrame() {
     if (!xr::BeginFrame(eyes)) { UpdateFollowCamera(nullptr); return oRenderFrame(); }   // headset idle: Present shows the flat image
     UpdateFollowCamera(eyes);
     CollectCameras(dump);
+    s_headRight = Normalize(eyes[0].pose.Row(0) + eyes[1].pose.Row(0)); s_headBack = Normalize(eyes[0].pose.Row(2) + eyes[1].pose.Row(2));
     bool result = false; int got = 0;
     s_applying = true;
     for (int e = 0; e < 2; e++) {

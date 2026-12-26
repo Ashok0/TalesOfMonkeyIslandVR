@@ -129,12 +129,13 @@ void UpdateMirror(bool crop) {
     }
 }
 
-// The engine clears through a viewport the size of its window; widen that to the whole eye.
+// The engine clears through a viewport of its configured resolution, which need not match its window either.
+// Widen that to the whole eye, or the depth of the scene remains and hides menus and the inventory.
 using FnClear = HRESULT(WINAPI*)(DEV, DWORD, const D3DRECT*, DWORD, D3DCOLOR, float, DWORD);
 static FnClear oClear;
 static HRESULT WINAPI hkClear(DEV d, DWORD n, const D3DRECT* r, DWORD flags, D3DCOLOR c, float z, DWORD st) {
-    D3DVIEWPORT9 vp; RECT rc;
-    if (xr::active && d == device && !n && SUCCEEDED(d->GetViewport(&vp)) && GetClientRect(window, &rc) && vp.X == 0 && vp.Y == 0 && vp.Width == (DWORD)rc.right && vp.Height == (DWORD)rc.bottom) {
+    D3DVIEWPORT9 vp;
+    if (xr::active && d == device && !n && SUCCEEDED(d->GetViewport(&vp)) && vp.X == 0 && vp.Y == 0 && (vp.Width != eyeW || vp.Height != eyeH)) {
         IDirect3DSurface9* rt = nullptr; D3DSURFACE_DESC desc{};
         if (SUCCEEDED(d->GetRenderTarget(0, &rt))) { rt->GetDesc(&desc); rt->Release(); }
         if (desc.Width == eyeW && desc.Height == eyeH) {
