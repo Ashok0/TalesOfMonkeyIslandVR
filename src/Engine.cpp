@@ -1,0 +1,268 @@
+// Telltale engine side. Functions are located by byte signature, so one DLL serves all five
+// episodes. The engine renders a whole frame in RenderFrame(); we call it once per eye with
+// the cameras' matrices replaced, then restore them so game logic and picking are unaffected.
+#include "Common.h"
+#include "MinHook.h"
+
+namespace engine {
+Mat4 uiFrame = Mat4::Identity(); float uiHalfW = 1.6f, uiHalfH = 0.9f;
+
+// ---- structure offsets (identical in episodes 1-5) ----
+enum : int {
+    CAM_VIEW = 0x24, CAM_PROJ = 0x64, CAM_NEAR = 0xB0, CAM_FAR = 0xB4, CAM_FRUSTUM = 0x190, // 5 planes, world space
+    CAM_DOF = 0x240,                                     // mbDOFEnabled
+    SCENE_NEXT = 0x0C, SCENE_HIDDEN = 0x25, SCENE_NAME = 0x2C, SCENE_FULLFX = 0x260
+};
+template <class T> static T& At(void* p, int off) { return *(T*)((char*)p + off); }
+
+using FnRenderFrame = bool(__cdecl*)();
+using FnCam = void(__fastcall*)(void* cam, void*);
+using FnSceneCam = void**(__fastcall*)(void* scene, void*, void** out);
+static FnRenderFrame oRenderFrame; static FnCam oUpdateView, oUpdateProj; static FnSceneCam getSceneCamera;
+static void** s_sceneList; static uint32_t *s_width, *s_height;
+
+struct Override { void* cam; Mat4 view, proj; float planes[5][4]; Mat4 savedView, savedProj; float savedPlanes[5][4]; bool ui, savedDof; Mat4 anchor; };   // anchor: tracking space (game units) -> this scene's world
+static std::vector<Override> s_over;
+static bool s_applying;
+
+static uint8_t* Find(const char* name, const char* sig) {
+    static uint8_t* base = (uint8_t*)GetModuleHandleA(nullptr);
+    auto nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
+    auto sec = IMAGE_FIRST_SECTION(nt);
+    std::vector<int> pat;
+    for (const char* p = sig; *p;) { if (*p == ' ') { p++; continue; } if (*p == '?') { pat.push_back(-1); p += 2; } else { pat.push_back(strtol(p, (char**)&p, 16)); } }
+    uint8_t *b = base + sec->VirtualAddress, *e = b + sec->Misc.VirtualSize - pat.size(), *hit = nullptr; int n = 0;
+    for (; b < e; b++) {
+        size_t i = 0; while (i < pat.size() && (pat[i] < 0 || pat[i] == b[i])) i++;
+        if (i == pat.size()) { hit = b; n++; }
+    }
+    Log("%-15s %p (%d match%s)", name, hit, n, n == 1 ? "" : "es");
+    return n == 1 ? hit : nullptr;
+}
+
+static void Apply(const Override& o) {
+    At<Mat4>(o.cam, CAM_VIEW) = o.view; At<Mat4>(o.cam, CAM_PROJ) = o.proj;
+    if (!o.ui) {
+        memcpy(&At<float>(o.cam, CAM_FRUSTUM), o.planes, sizeof o.planes);
+        if (!g_cfg.depthOfField) At<bool>(o.cam, CAM_DOF) = false;
+    }
+}
+// The engine refreshes camera matrices lazily, so re-assert ours whenever it does.
+static void __fastcall hkUpdateView(void* cam, void* x) { oUpdateView(cam, x); if (s_applying) for (auto& o : s_over) if (o.cam == cam) Apply(o); }
+static void __fastcall hkUpdateProj(void* cam, void* x) { oUpdateProj(cam, x); if (s_applying) for (auto& o : s_over) if (o.cam == cam) Apply(o); }
+
+static const char* SceneName(void* scene) {              // engine string: buffer/pointer +0, size +0x10, capacity +0x14
+    char* s = (char*)scene + SCENE_NAME;
+    return *(uint32_t*)(s + 0x14) >= 16 ? *(const char**)s : s;
+}
+
+static bool IsUiScene(void* scene) { return _strnicmp(SceneName(scene), "ui_", 3) == 0; }
+
+// Fades and tints: these keep their own camera so that they cover the whole eye.
+static bool IsOverlayScene(void* scene) { return _strnicmp(SceneName(scene), "fx_", 3) == 0; }
+
+// Text and 2D sprites are drawn in window pixels through temporary orthographic cameras.
+// Hand out copies whose projection continues onto the UI plane. (Copies, because the engine
+// caches these cameras by matrix and ours change with every head movement.)
+using FnScreenCam = void*(__cdecl*)(const Mat4* proj);
+static FnScreenCam oScreenCam; static Mat4 s_clipToUi;
+enum { CAM_SIZE = 0x248, SCREEN_CAMS = 1024 };
+static uint8_t s_screenCams[SCREEN_CAMS][CAM_SIZE]; static void* s_screenSrc[SCREEN_CAMS]; static int s_screenCamCount;
+static void* __cdecl hkScreenCam(const Mat4* proj) {
+    void* cam = oScreenCam(proj);
+    // Full-screen effects use a 0..1 space and must keep covering the whole eye.
+    if (!s_applying || !cam || fabsf(proj->m[0][0]) > 0.1f) return cam;
+    // One copy per original and eye: the engine batches and caches state by camera address.
+    int n = 0; while (n < s_screenCamCount && s_screenSrc[n] != cam) n++;
+    if (n < s_screenCamCount) return s_screenCams[n];
+    if (n == SCREEN_CAMS) return cam;
+    s_screenSrc[n] = cam; s_screenCamCount++;
+    uint8_t* copy = s_screenCams[n];
+    memcpy(copy, cam, CAM_SIZE);
+    At<Mat4>(copy, CAM_PROJ) = *proj * s_clipToUi;
+    return copy;
+}
+
+// The engine letterboxes its picture to 16:9 inside the back buffer. Ours is a whole eye, so
+// render everywhere, but keep telling layout and mouse code about the 16:9 area of the window.
+using FnLetterbox = void(__cdecl*)(int, int, int*, int*, int*, int*); static FnLetterbox oLetterbox;
+static void __cdecl hkLetterbox(int w, int h, int* x, int* y, int* vw, int* vh) {
+    if (!xr::active) { oLetterbox(w, h, x, y, vw, vh); return; }
+    *x = *y = 0; *vw = w; *vh = h;
+}
+using FnViewportRect = int*(__cdecl*)(int*); static FnViewportRect oViewportRect;
+static int* __cdecl hkViewportRect(int* out) {
+    RECT rc;
+    if (!xr::active || !GetClientRect(d3d::window, &rc) || rc.right < 1 || rc.bottom < 1) return oViewportRect(out);
+    int v[4]; oLetterbox(rc.right, rc.bottom, &v[0], &v[1], &v[2], &v[3]);
+    out[0] = v[0]; out[1] = v[1]; out[2] = v[0] + v[2]; out[3] = v[1] + v[3];
+    return out;
+}
+using FnVoid = void(__cdecl*)(); static FnVoid oDrawBars;
+static void __cdecl hkDrawBars() { if (!xr::active) oDrawBars(); }
+
+static void PlanesFrom(const Mat4& vp, float out[5][4]) {
+    auto col = [&](int c, int i) { return vp.m[i][c]; };
+    for (int i = 0; i < 4; i++) {
+        out[0][i] = col(3, i) + col(0, i); out[1][i] = col(3, i) - col(0, i);
+        out[2][i] = col(3, i) + col(1, i); out[3][i] = col(3, i) - col(1, i);
+        out[4][i] = col(2, i);
+    }
+    for (int p = 0; p < 5; p++) {
+        float l = sqrtf(out[p][0] * out[p][0] + out[p][1] * out[p][1] + out[p][2] * out[p][2]);
+        for (int i = 0; i < 4; i++) out[p][i] /= l;
+    }
+}
+
+
+// Keep the horizon level, except in shots that look down (or up) so steeply that the subject would
+// end up out of sight: then only the part beyond the limit is applied to the world.
+static Mat4 LevelAnchor(const Mat4& cam) {
+    Mat4 level = YawOnly(cam);
+    float pitch = asinf(std::clamp(-cam.m[2][1], -1.0f, 1.0f)), lim = g_cfg.maxLookAngle * 0.0174533f;
+    float extra = pitch > lim ? pitch - lim : pitch < -lim ? pitch + lim : 0;
+    return PoseToMatrix(sinf(extra / 2), 0, 0, cosf(extra / 2), { 0, 0, 0 }) * level;
+}
+
+static void CollectCameras(bool log) {
+    s_over.clear();
+    void* main = nullptr;
+    for (void* sc = *s_sceneList; sc; sc = At<void*>(sc, SCENE_NEXT)) {
+        if (At<uint8_t>(sc, SCENE_HIDDEN)) continue;
+        void* cam = nullptr; getSceneCamera(sc, nullptr, &cam);
+        if (!cam) { if (log) Log("scene '%s' has no camera", SceneName(sc)); continue; }
+        oUpdateView(cam, nullptr); oUpdateProj(cam, nullptr);
+        Override o{}; o.cam = cam; o.ui = IsUiScene(sc);
+        o.savedView = At<Mat4>(cam, CAM_VIEW); o.savedProj = At<Mat4>(cam, CAM_PROJ);
+        memcpy(o.savedPlanes, &At<float>(cam, CAM_FRUSTUM), sizeof o.savedPlanes);
+        if (log) {
+            Mat4 w = InverseRigid(o.savedView);
+            Log("scene '%s' ui=%d fx=%d cam=%p near=%g far=%g proj=(%g %g) pos=(%g %g %g) back=(%g %g %g)", SceneName(sc), o.ui, At<uint8_t>(sc, SCENE_FULLFX), cam,
+                At<float>(cam, CAM_NEAR), At<float>(cam, CAM_FAR), o.savedProj.m[0][0], o.savedProj.m[1][1],
+                w.m[3][0], w.m[3][1], w.m[3][2], w.m[2][0], w.m[2][1], w.m[2][2]);
+        }
+        o.savedDof = At<bool>(cam, CAM_DOF);
+        bool dup = IsOverlayScene(sc); for (auto& e : s_over) dup |= e.cam == cam;
+        if (dup) continue;
+        if (!o.ui) {                                     // stacked 3D scenes each have their own world space
+            Mat4 camWorld = InverseRigid(o.savedView);
+            o.anchor = g_cfg.levelHorizon ? LevelAnchor(camWorld) : camWorld;
+            main = cam;                                  // drawn last = on top
+        }
+        s_over.push_back(o);
+    }
+    RECT rc{}; GetClientRect(d3d::window, &rc);
+    // Menus without a 3D scene: a comfortable 45 degree tall panel straight ahead.
+    float py = 2.414f, px = rc.right > 0 && rc.bottom > 0 ? py * rc.bottom / rc.right : py * 0.5625f; Mat4 ui = Mat4::Identity();
+    for (auto& o : s_over) {
+        if (o.cam != main) continue;
+        px = o.savedProj.m[0][0]; py = o.savedProj.m[1][1];
+        ui = InverseRigid(o.savedView) * InverseRigid(o.anchor);
+    }
+    // The UI plane fills exactly the game camera's own field of view, so what the game thinks
+    // is under the cursor is also what lies behind the cursor from the default head position.
+    uiHalfW = g_cfg.uiDistance * g_cfg.uiScale / px; uiHalfH = g_cfg.uiDistance * g_cfg.uiScale / py;
+    uiFrame = ui;
+}
+
+static void SetEye(const EyeView& eye) {
+    const float s = g_cfg.worldScale;
+    Mat4 pose = eye.pose; pose.SetRow(3, pose.Row(3) * s);
+    Mat4 toEye = InverseRigid(pose);
+    // Original clip space -> flat plane in front of the viewer -> eye clip space.
+    Mat4 plane{};
+    plane.m[0][0] = uiHalfW * s; plane.m[1][1] = uiHalfH * s;
+    plane.m[3][2] = -g_cfg.uiDistance * s; plane.m[3][3] = 1;
+    Mat4 frame = uiFrame; frame.SetRow(3, frame.Row(3) * s);
+    s_clipToUi = plane * frame * toEye * ProjectionRH(eye.fov, g_cfg.nearClip * s, 1000 * s);
+    // Uniform scale: same picture, but w keeps its original magnitude (some shaders use it).
+    for (auto& row : s_clipToUi.m) for (float& v : row) v /= g_cfg.uiDistance * s;
+    // Depth: z' = w' - k(w - z). At any pixel all UI elements lie at the same distance on the plane,
+    // so this keeps the engine's draw order, and also its far clipping: menus park unwanted
+    // black backdrops just beyond the far plane.
+    const float k = 0.25f;
+    for (auto& row : s_clipToUi.m) row[2] = row[3];
+    s_clipToUi.m[2][2] += k; s_clipToUi.m[3][2] -= k;
+    s_screenCamCount = 0;
+    for (auto& o : s_over) {
+        float zn = std::min(At<float>(o.cam, CAM_NEAR), g_cfg.nearClip * s), zf = std::max(At<float>(o.cam, CAM_FAR), zn * 100);
+        if (o.ui) {
+            o.view = o.savedView;
+            o.proj = o.savedProj * s_clipToUi;
+        } else {
+            o.view = InverseRigid(o.anchor) * toEye;
+            o.proj = ProjectionRH(eye.fov, zn, zf);
+            PlanesFrom(o.view * o.proj, o.planes);
+        }
+        Apply(o);
+    }
+}
+
+static bool Pressed(int vk) { static bool was[256]; bool d = (GetAsyncKeyState(vk) & 0x8000) && GetForegroundWindow() == d3d::window; bool p = d && !was[vk]; was[vk] = d; return p; }
+static bool HotKeys() {
+    if (Pressed(VK_HOME)) xr::Recenter();
+    float k = Pressed(VK_PRIOR) ? 1.1f : Pressed(VK_NEXT) ? 1 / 1.1f : 0;
+    if (k) { g_cfg.worldScale *= k; ConfigSaveFloat("WorldScale", g_cfg.worldScale); Log("WorldScale %g", g_cfg.worldScale); }
+    if (Pressed(VK_END)) g_cfg.levelHorizon = !g_cfg.levelHorizon;
+    if (Pressed(VK_INSERT)) return true;                 // save both eye images and list the scenes
+    if (g_cfg.simulate) {                                // scripted testing: re-read the pose, dump on request
+        static int n; if (++n % 15 == 0) { ConfigLoad(); return DeleteFileA((g_dir + "TomiVR.dump").c_str()) != 0; }
+    }
+    return false;
+}
+
+static bool __cdecl hkRenderFrame() {
+    if (!xr::active) return oRenderFrame();
+    bool dump = HotKeys();
+    EyeView eyes[2];
+    if (!xr::BeginFrame(eyes)) return oRenderFrame();    // headset idle: Present shows the flat image
+    CollectCameras(dump);
+    bool result = false; int got = 0;
+    s_applying = true;
+    for (int e = 0; e < 2; e++) {
+        SetEye(eyes[e]);
+        d3d::captureEye = e; d3d::capturedThisPass = false;
+        result = oRenderFrame();
+        got += d3d::capturedThisPass;
+    }
+    d3d::captureEye = -1; s_applying = false;
+    for (auto& o : s_over) {
+        At<Mat4>(o.cam, CAM_VIEW) = o.savedView; At<Mat4>(o.cam, CAM_PROJ) = o.savedProj;
+        memcpy(&At<float>(o.cam, CAM_FRUSTUM), o.savedPlanes, sizeof o.savedPlanes); At<bool>(o.cam, CAM_DOF) = o.savedDof;
+    }
+    if (got == 2) d3d::UpdateMirror(true);
+    static LARGE_INTEGER f, last; static float ms; LARGE_INTEGER now; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&f);
+    if (!last.QuadPart) last = now;
+    ms += ((now.QuadPart - last.QuadPart) * 1000.0f / f.QuadPart - ms) * 0.05f; last = now;
+    if (dump) { Log("Eyes captured: %d, average frame %.2f ms", got, ms); d3d::DumpEyes(); }
+    xr::EndFrame(got == 2);
+    return result;
+}
+
+void SetResolution(uint32_t w, uint32_t h) { if (s_width) { *s_width = w; *s_height = h; } }
+
+template <class T> static bool Hook(uint8_t* at, T detour, T* orig) { return MH_CreateHook(at, (void*)detour, (void**)orig) == MH_OK && MH_EnableHook(at) == MH_OK; }
+
+bool Install() {
+    static int state = -1; if (state >= 0) return state == 1;
+    state = 0;
+    uint8_t* frame  = Find("RenderFrame",    "51 56 E8 ?? ?? ?? ?? 8B 35 ?? ?? ?? ?? 85 F6 74 14 80 7E 25 00 75 07 8B CE E8 ?? ?? ?? ?? 8B 76 0C 85 F6 75 EC 80 3D ?? ?? ?? ?? 00 74 10 FF 05 ?? ?? ?? ?? E8 ?? ?? ?? ?? B0 01 5E 59 C3");
+    uint8_t* view   = Find("CameraView",     "83 EC 5C 57 8B F9 80 BF 8D 01 00 00 00 0F 84 ?? ?? ?? ?? 8B 87 A8 00 00 00 53 55 56 85 C0 0F 84 ?? ?? ?? ?? 8B 70 5C F6 46 18 01");
+    uint8_t* proj   = Find("CameraProj",     "83 EC 20 56 57 8B 3D ?? ?? ?? ?? 8B F1 3B BE A4 00 00 00 0F 84 ?? ?? ?? ?? D9 86 B0 00 00 00 8D 44 24 08 D9 5C 24 0C 50 D9 86 B4 00 00 00");
+    uint8_t* scam   = Find("SceneCamera",    "6A FF 68 ?? ?? ?? ?? 64 A1 00 00 00 00 50 64 89 25 00 00 00 00 51 53 33 DB 55 8D A9 08 02 00 00 89 5C 24 08 8B 45 00 3B C3 74 21");
+    uint8_t* aspect = Find("GetAspect",      "33 C0 83 EC 08 38 05 ?? ?? ?? ?? 74 0A D9 05 ?? ?? ?? ?? 83 C4 08 C3");
+    uint8_t* screen = Find("ScreenCamera",   "6A FF 68 ?? ?? ?? ?? 64 A1 00 00 00 00 50 64 89 25 00 00 00 00 51 A1 ?? ?? ?? ?? 55 56 8B 74 24 1C 57 85 C0 74 6F B9 40 00 00 00 8B D6 8D 78 64");
+    uint8_t* letter = Find("Letterbox",      "83 EC 10 E8 ?? ?? ?? ?? D9 5C 24 08 DB 44 24 14 D9 1C 24 DB 44 24 18 D9 5C 24 04 D9 04 24 D9 C0 D9 44 24 04 D9 C0 DE FA D9 C9 D9 5C 24 04 D9 44 24 04 D9 44 24 08 D8 D1 DF E0 DD D9");
+    uint8_t* vrect  = Find("ViewportRect",   "83 EC 18 80 3D ?? ?? ?? ?? 00 74 40 A1 ?? ?? ?? ?? 8B 08 56 57 8D 54 24 08 52 50 8B 81 C0 00 00 00 FF D0 8B 44 24 24 8B 4C 24 08");
+    uint8_t* bars   = Find("LetterboxBars",  "83 EC 68 80 3D ?? ?? ?? ?? 00 53 55 56 57 0F 84 ?? ?? ?? ?? 8D 4C 24 5C E8 ?? ?? ?? ?? 8D 44 24 5C 50 E8 ?? ?? ?? ?? 8D 4C 24 18 51 8D 54 24 18 52 8B 15 ?? ?? ?? ?? 8D 44 24 28 50");
+    if (!letter || !vrect || !bars || !screen || !frame || !view || !proj || !scam || !aspect || aspect[0x28] != 0xE8) { Log("Unsupported game version"); return false; }
+    s_sceneList = *(void***)(frame + 9);
+    uint8_t* size = aspect + 0x2D + *(int32_t*)(aspect + 0x29);   // GetRenderSize(int* w, int* h)
+    if (size[4] != 0x8B || size[5] != 0x0D || size[0x10] != 0xA1) { Log("GetRenderSize not recognised"); return false; }
+    s_width = *(uint32_t**)(size + 6); s_height = *(uint32_t**)(size + 0x11);
+    getSceneCamera = (FnSceneCam)scam;
+    if (!Hook(frame, &hkRenderFrame, &oRenderFrame) || !Hook(view, &hkUpdateView, &oUpdateView) || !Hook(proj, &hkUpdateProj, &oUpdateProj) || !Hook(screen, &hkScreenCam, &oScreenCam) ||
+        !Hook(letter, &hkLetterbox, &oLetterbox) || !Hook(vrect, &hkViewportRect, &oViewportRect) || !Hook(bars, &hkDrawBars, &oDrawBars)) { Log("Engine hooks failed"); return false; }
+    state = 1; return true;
+}
+}

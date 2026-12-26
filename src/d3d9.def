@@ -1,0 +1,12 @@
+LIBRARY d3d9
+EXPORTS
+    Direct3DCreate9=px_Create9
+    Direct3DCreate9Ex=px_Create9Ex
+    Direct3DShaderValidatorCreate9=px_ShaderValidator
+    D3DPERF_BeginEvent=px_BeginEvent
+    D3DPERF_EndEvent=px_EndEvent
+    D3DPERF_GetStatus=px_GetStatus
+    D3DPERF_SetOptions=px_SetOptions
+    D3DPERF_SetMarker=px_SetMarker
+    D3DPERF_SetRegion=px_SetRegion
+    D3DPERF_QueryRepeatFrame=px_QueryRepeat
