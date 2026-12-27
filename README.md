@@ -63,6 +63,9 @@ edge, or without controllers when you look past it. Menus and the inventory open
 The cursor lies in the scene, on the first surface in its way. In menus, the inventory and conversations it lies on the plane
 with the buttons. Subtitles and other text do not follow it: they stay straight ahead, and come round only when you turn so far
 that you would not see them.
+The eight nearest characters and the things they hold cast real shadows, away from the light that falls on Guybrush. `Shadows` in `TomiVR.ini`
+sets how dark they are; 0 brings back the round spots of the original.
+
 The cursor is steadied while your hand is nearly still; `CursorSmoothing` in `TomiVR.ini` sets how much (0 = off).
 
 Mouse and keyboard work as always; WASD is relative to the view. Settings are explained in `TomiVR.ini`.
@@ -89,7 +92,7 @@ Mouse and keyboard work as always; WASD is relative to the view. Settings are ex
 | `src/dllmain.cpp` | `d3d9.dll` proxy entry points, crash logging |
 | `src/D3D9.cpp` | Upgrades the game to D3D9Ex, shares the eye images with D3D11, mirror window |
 | `src/Engine.cpp` | Finds engine functions by signature, renders each frame once per eye with replaced cameras |
-| `src/Script.cpp` | Follow and first person camera: a Lua script that runs inside the game's own scripting engine |
+| `src/Script.cpp` | Follow and first person camera, shadows: a Lua script that runs inside the game's own scripting engine |
 | `src/Body.cpp` | Guybrush's body in first person: poses his skeleton (arm IK) while a frame is drawn |
 | `src/OpenXR.cpp` | Session, head tracking, controllers, submission |
 | `src/Common.*` | Settings, logging, matrices |

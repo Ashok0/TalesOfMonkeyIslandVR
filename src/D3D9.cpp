@@ -60,6 +60,13 @@ SIZE ClientSize() {                                      // a minimised window h
 // The viewer stands in a large black box whose front has a hole.
 struct MaskVertex { float x, y, z; };
 static MaskVertex s_mask[54]; static Mat4 s_maskClip; static bool s_masked;
+bool DrawingShadows() {                                 // into a square texture
+    IDirect3DSurface9* rt = nullptr; D3DSURFACE_DESC d{};
+    if (!device || FAILED(device->GetRenderTarget(0, &rt)) || !rt) return false;
+    rt->GetDesc(&d); rt->Release();
+    return d.Width == d.Height && !(d.Width & (d.Width - 1)) && d.Width != eyeW;
+}
+
 void MaskOff() { s_masked = false; }
 void MaskAround(const Mat4& toClip, float w, float h, float d) {
     const float B = 100; int n = 0; d = -d;

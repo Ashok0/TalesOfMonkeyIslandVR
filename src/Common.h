@@ -29,6 +29,7 @@ struct Config {
     bool  depthOfField   = false;
     float resolutionScale = 1.0f;    // multiplies the runtime's recommended eye size
     float nearClip       = 0.05f;    // metres
+    float shadows        = 0.6f;     // darkness of the characters' shadows, 0 = the game's round spots
     // Over-the-shoulder camera while walking around
     bool  followCamera   = true;
     float followDistance = 2.0f, followHeight = 1.6f, followShoulder = 0.45f;   // game units (about metres)
@@ -89,6 +90,7 @@ namespace d3d {                                         // D3D9.cpp
     extern int  captureEye;                             // 0/1 while the engine renders an eye, else -1
     HANDLE SharedEyeHandle(int eye);
     void   FinishGpuWork();
+    bool   DrawingShadows();                            // the engine is drawing what a light sees
     void   UpdateMirror(bool cropToWindow);
     void   DumpEyes();
     // Blacks out everything around a rectangle in the z = -distance plane of the given space, in later captures.

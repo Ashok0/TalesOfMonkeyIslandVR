@@ -82,12 +82,142 @@ RenderDelay = function(...)
     if following and Game_GetMode() == eModeNavigate then return end
     return orig.delay(...)
 end
+
+)LUA" R"LUA(
+-- Shadows. The engine can cast them, but the game never does: it puts a round spot under everyone. Add a black light, which
+-- brightens nothing and only casts shadows, let the characters cast them and hide the spots.
+local LAMP = 'tomivr_shadow'
+local FAR = { 'sky', 'cloud', 'ocean', 'water', 'ripple', 'star', '^sun', 'fx', 'glow', 'rain', 'logo', 'fog', 'halo', 'shimmer', 'transition' }
+local casters, spots, lamps = {}, {}, {}        -- agent -> what it was like; the spots that we hid; the lights of this scene
+local shadowCheck, shadowDir, lampLeaves = 0, nil, false
+local function luminance(c) return 0.3 * c.r + 0.6 * c.g + 0.1 * c.b end
+local function agentName(a) return type(a) == 'string' and a or AgentGetName(a) end
+local function setShadow(name, on)              -- its own, instead of the round spot
+    local was = casters[name]
+    if was.on == on then return end
+    was.on = on
+    AgentSetProperty(name, 'Cast Shadow', on)
+    AgentSetProperty(name, 'Receive Shadows', not on and was.receive)       -- on themselves they are blotchy
+end
+local function removeShadows()
+    for name in pairs(casters) do if AgentExists(name) then setShadow(name, false) end end
+    for spot in pairs(spots) do if AgentExists(spot) then AgentHide(spot, false) end end
+    casters, spots, lamps, shadowCheck, shadowDir = {}, {}, {}, 0, nil
+    if AgentExists(LAMP) then lampLeaves = true AgentDestroy(LAMP) end
+end
+local function addLamp(scene)
+    casters, spots, lamps, shadowDir = {}, {}, {}, nil      -- a new scene has new agents
+    AgentCreate(LAMP, 'module_light.prop', Vector(0, 10, 0), Vector(60, 0, 0), scene, false, false)
+    AgentSetProperty(LAMP, 'Light Type', 'Directional casting shadows')
+    AgentSetProperty(LAMP, 'Light Color', Color(0, 0, 0, 1))
+    AgentSetProperty(LAMP, 'Light Turned On', true)
+    RenderSetFXShadowsRenderingQuality(2)       -- soft edges
+    local seen = {}
+    for _, agent in ipairs(SceneGetAgents(scene)) do
+        local name = agentName(agent)
+        local groups = name ~= LAMP and AgentGetProperty(name, 'Light Intensity') and AgentGetProperty(name, 'Light Groups')
+        if groups then
+            local lit = 0                       -- does it light characters?
+            for i = 0, ContainerGetNumElements(groups) - 1 do
+                local group = ContainerGetElement(groups, i)
+                if type(group) == 'string' then
+                    local g = group:lower()
+                    if g:find('^guybrush') and not g:find('eye') then lit = 1 elseif g == 'default' then lit = math.max(lit, 0.3) end
+                    -- What is far away, glows or is water has no use for shadows.
+                    local far = false
+                    for _, word in ipairs(FAR) do far = far or g:find(word) ~= nil end
+                    if not seen[group] and not far then seen[group] = true LightAddGroup(LAMP, group) end
+                end
+            end
+            local n = name:lower()
+            if lit > 0 and not (n:find('amb') or n:find('bounce') or n:find('eye') or n:find('lightning')) then lamps[name] = lit end
+        end
+    end
+end
+local function characterOf(name)                -- the player and everyone with a spot
+    local player = AgentGetName(Game_GetPlayer())
+    for i = 1, 5 do
+        if name == player or AgentExists(name .. '_shadow') then return name end
+        local parent = AgentGetParent(name)
+        if not parent then return nil end
+        name = AgentGetName(parent)
+    end
+end
+local function updateShadows(strength, dt)
+    local scene, player = Game_GetScene(), Game_GetPlayer()
+    if strength == 0 or not scene or not player or not RenderSetFXShadowsRenderingQuality then
+        if next(casters) or AgentExists(LAMP) and not lampLeaves then removeShadows() end
+        return
+    end
+    if lampLeaves and AgentExists(LAMP) then return end     -- it goes at the end of the frame
+    lampLeaves = false
+    if not AgentExists(LAMP) then addLamp(scene) shadowCheck = 0 end
+    shadowCheck = shadowCheck - dt
+    local at = AgentGetWorldPos(player)
+    if shadowCheck <= 0 then                    -- people come and go, and pick things up
+        shadowCheck = 0.25
+        -- The engine draws one shadow map for each, up to 8. If there are more it draws none at all.
+        local near = {}
+        for _, agent in ipairs(SceneGetAgents(scene)) do
+            local name = agentName(agent)
+            if not casters[name] and not name:find('^fx') and not name:find('_shadow$') and AgentGetProperty(name, 'Cast Shadow') == false and characterOf(name) then
+                casters[name] = { on = false, receive = AgentGetProperty(name, 'Receive Shadows') }
+            end
+            if casters[name] and not AgentIsHidden(name) then
+                local p = AgentGetWorldPos(name)
+                local far = (p.x - at.x) ^ 2 + (p.y - at.y) ^ 2 + (p.z - at.z) ^ 2
+                near[#near + 1] = { name = name, far = AgentExists(name .. '_shadow') and far or far + 1 }     -- people before what they hold
+            end
+        end
+        table.sort(near, function(a, b) return a.far < b.far end)
+        local on = {}
+        for i = 1, math.min(8, #near) do on[near[i].name] = true end
+        for name in pairs(casters) do if not on[name] and AgentExists(name) then setShadow(name, false) end end
+        for name in pairs(casters) do
+            if on[name] then setShadow(name, true) end
+            local spot = name .. '_shadow'
+            if AgentExists(spot) then
+                if on[name] and not AgentIsHidden(spot) then spots[spot] = true AgentHide(spot, true)
+                elseif not on[name] and spots[spot] then spots[spot] = nil AgentHide(spot, false) end
+            end
+        end
+    end
+    -- Away from the lights that fall on him, the brightest counting most; from high enough for a short shadow.
+    local x, y, z = 0, 0, 0
+    for name, lit in pairs(lamps) do
+        if AgentExists(name) and AgentGetProperty(name, 'Light Turned On') then
+            local d
+            if name:lower():find('directional') then d = AgentGetForwardVec(name, true)
+            else local l = AgentGetWorldPos(name) d = Vector(at.x - l.x, at.y + 1 - l.y, at.z - l.z) end
+            local far = math.sqrt(d.x * d.x + d.y * d.y + d.z * d.z)
+            if far > 0.1 and d.y < 0 then
+                local near, limit = AgentGetProperty(name, 'Light Min Distance') or 0, AgentGetProperty(name, 'Light Max Distance') or 0
+                local fade = limit > near and math.max(0, math.min(1, (limit - far) / (limit - near))) or 1
+                local w = lit * fade * (AgentGetProperty(name, 'Light Intensity') or 0) * (AgentGetProperty(name, 'Light Dimmer') or 1) * luminance(AgentGetProperty(name, 'Light Color'))
+                w = w * w / far
+                x, y, z = x + d.x * w, y + d.y * w, z + d.z * w
+            end
+        end
+    end
+    local flat = math.sqrt(x * x + z * z)
+    if flat < 1e-6 then x, z, flat = 0.6, 0.8, 1 y = -1.4 end
+    local slope = math.max(0.8, math.min(2.5, -y / flat))
+    local want = Vector(x / flat, -slope, z / flat)
+    if not shadowDir then shadowDir = want end
+    local k = 1 - math.exp(-dt * 2)
+    shadowDir = Vector(shadowDir.x + (want.x - shadowDir.x) * k, shadowDir.y + (want.y - shadowDir.y) * k, shadowDir.z + (want.z - shadowDir.z) * k)
+    AgentSetWorldRot(LAMP, Vector(math.deg(math.atan2(-shadowDir.y, math.sqrt(shadowDir.x * shadowDir.x + shadowDir.z * shadowDir.z))), math.deg(math.atan2(shadowDir.x, shadowDir.z)), 0))
+    AgentSetProperty(LAMP, 'Light Intensity', strength)
+end
+
+)LUA" R"LUA(
 local buried, leavingGrave = false, false        -- see hideInGrave
--- Saved games must not know about our camera or a hidden Guybrush, so that they also load without the mod.
+-- Saved games must not know about our camera, shadows or a hidden Guybrush, so that they also load without the mod.
 SaveGame = function(...)
     if buried then buried = false AgentHide(Game_GetPlayer(), false) end
     keepView = following
     release()
+    removeShadows()
     if AgentExists(CAM) then
         if AgentGetProperty('logic_camera', 'Camera - Last Active') == CAM then
             AgentSetProperty('logic_camera', 'Camera - Last Active', activeName(AgentGetScene(CAM)))
@@ -278,8 +408,14 @@ local function frame(enabled, dt, turn, stickX, stickY, headYaw, wantDist, heigh
                          dist == 0 and 1 or 0, DirectControl_IsMoving() and 1 or 0, AgentGetName(player))
 end
 -- First whether the cursor points at the scene (1), or at buttons, items or answers in front of it (0).
-reg[5524822] = function(...)
-    local view, mode = frame(...), Game_GetMode()
+local noShadows = 0
+reg[5524822] = function(shadows, enabled, dt, ...)
+    local view, mode = frame(enabled, dt, ...), Game_GetMode()
+    noShadows = noShadows - dt
+    if noShadows <= 0 then
+        local ok, problem = pcall(updateShadows, shadows, dt)
+        if not ok then noShadows = 1 reg.TomiVR_problem = tostring(problem) end     -- e.g. a scene is half loaded
+    end
     local front = mode == eModeMenu or mode == eModeDialog or mode == eModeDialogBox or mode == eModeInventory or mode == eModeExamine or mode == eModePaused
     return (front and '0' or '1') .. view
 end
@@ -324,7 +460,7 @@ void Frame(bool presenting, float dt, float turnDegrees, float stickX, float sti
         rawGetI(L, kRegistry, kFrameKey);
     }
     const bool first = g_cfg.firstPerson;                // the view never turns by itself then: that makes people sick
-    const float args[] = { presenting && (g_cfg.followCamera || first) ? 1.0f : 0.0f, dt, turnDegrees, stickX, stickY, headYawDegrees,
+    const float args[] = { presenting ? g_cfg.shadows : 0, presenting && (g_cfg.followCamera || first) ? 1.0f : 0.0f, dt, turnDegrees, stickX, stickY, headYawDegrees,
                            first ? 0 : g_cfg.followDistance, first ? g_cfg.eyeHeight : g_cfg.followHeight, first ? 0 : g_cfg.followShoulder, first ? 0 : g_cfg.followAutoTurn, g_cfg.showBody && body::available ? 1.0f : 0.0f, windowYawDegrees, windowPitchDegrees };
     for (float a : args) pushNumber(L, a);
     if (pcall(L, _countof(args), 1, 0)) { LogError(L, "Follow camera"); retry = 1; }   // e.g. a scene is half loaded

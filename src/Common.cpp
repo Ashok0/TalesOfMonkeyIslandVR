@@ -44,6 +44,7 @@ void ConfigLoad() {
     c.followAutoTurn  = std::clamp(GetF("Camera", "AutoTurn", c.followAutoTurn), 0.0f, 360.0f);
     c.turnSpeed       = std::clamp(GetF("Camera", "TurnSpeed", c.turnSpeed), 10.0f, 360.0f);
     c.snapTurn        = std::clamp(GetF("Camera", "SnapTurn", c.snapTurn), 0.0f, 90.0f);
+    c.shadows         = std::clamp(GetF("VR", "Shadows", c.shadows), 0.0f, 1.0f);
     c.controllers     = GetI("Input", "Controllers", c.controllers) != 0;
     c.cursorSmoothing = std::clamp(GetF("Input", "CursorSmoothing", c.cursorSmoothing), 0.0f, 10.0f);
     c.keyInventory    = GetI("Input", "InventoryKey", c.keyInventory);

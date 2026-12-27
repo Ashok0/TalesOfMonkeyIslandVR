@@ -153,7 +153,7 @@ static void __fastcall hkAnimate(Skeleton* s, void* x) {
 }
 static Palette* __cdecl hkPalette(PaletteKey* key) {
     Palette* p = oPalette(key); const Skeleton* s = key->skeleton;
-    if (!s || s != s_posed || !p) return p;
+    if (!s || s != s_posed || !p || d3d::DrawingShadows()) return p;           // his shadow keeps its head
     struct Group { void* pad; uint32_t count; void* pad2; struct { uint32_t pad[2], bone, pad2; }* bones; };
     const Group& g = (*(Group**)(key->mesh + MESH_GROUPS))[key->group];
     for (uint32_t i = 0; i < std::min(g.count, p->count); i++) {
