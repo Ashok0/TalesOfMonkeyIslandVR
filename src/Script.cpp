@@ -217,6 +217,7 @@ end
 -- Doors and the like are often part of the scenery, with only an invisible object to click; there a lamp lights the spot. So it
 -- does if the object has light groups that differ from those of its kind, because they could not be put back.
 local GLOW, SPOTLIGHT, GROUPS = 'tomivr_glow', 'tomivr_spot', 'Render Lighting Groups'
+local NAMES, POPUP = { 'tomivr_name1', 'tomivr_name2' }, 'ui_subtitle_popUp'
 local touched, glowing, touchCheck, touchScene = {}, {}, 0, nil     -- hand -> agent; the agents in our light group
 local glowLeaves = false
 local function setGlow(name, on)
@@ -224,14 +225,45 @@ local function setGlow(name, on)
     if on then ShaderSetLightGroup(name, GLOW, false)       -- false: only this object, not all of its kind
     else PropertyRemove(AgentGetProperties(name), GROUPS) end
 end
+-- What the game calls it, as it does when the cursor points at it. The text has a virtual screen of 1088 lines for the left hand
+-- and 1092 for the right one, by which the renderer (hkScreenCam) knows that it belongs above that hand.
+local function showName(i, name)
+    local label = NAMES[i]
+    local text = name and AgentExists(name) and Game_GetPopUpText(AgentFind(name)) or ''
+    if text == '' then if AgentExists(label) then AgentHide(label, true) end return end
+    if not AgentExists(POPUP) then return end
+    if not AgentExists(label) then
+        AgentCreate(label, 'module_text.prop', Vector(0, 0, 0), Vector(0, 0, 0), AgentGetScene(POPUP), false, false)
+        for _, key in ipairs({ 'Text Font', 'Text Alignment Horizontal', 'Text Alignment Vertical', 'Text Shadow Color', 'Text Shadow Height', 'Text Extrude X', 'Text Extrude Y' }) do
+            local value = AgentGetProperty(POPUP, key)
+            if value ~= nil then AgentSetProperty(label, key, value) end
+        end
+        local lines = 1084 + 4 * i
+        local size = AgentGetProperty(label, 'Text Reference Screen Size')
+        size.x, size.y = 1920 * lines / 1080, lines
+        AgentSetProperty(label, 'Text Reference Screen Size', size)
+        AgentSetProperty(label, 'Text Color', Color(1, 0.85, 0.5, 1))
+    end
+    AgentSetProperty(label, 'Text String', text)
+    AgentHide(label, false)
+end
+-- While a hand touches something the cursor is hidden, so do not name what is under it.
+local quiet = false
+local function quietPopUp(on)
+    if not on and not quiet then return end
+    quiet = on
+    if AgentExists(POPUP) then AgentHide(POPUP, on or (AgentGetProperty(POPUP, 'Text String') or '') == '') end
+end
 local function stopTouching()
+    quietPopUp(false)
+    for i = 1, 2 do showName(i) end
     for name in pairs(glowing) do if AgentExists(name) then setGlow(name, false) end end
     touched, glowing, touchCheck = {}, {}, 0
     if AgentExists(SPOTLIGHT) and not glowLeaves then AgentSetProperty(SPOTLIGHT, 'Light Turned On', false) end
 end
 local function removeTouchLights()
     stopTouching()
-    for _, name in ipairs({ GLOW, SPOTLIGHT }) do if AgentExists(name) then glowLeaves = true AgentDestroy(name) end end
+    for _, name in ipairs({ GLOW, SPOTLIGHT, NAMES[1], NAMES[2] }) do if AgentExists(name) then glowLeaves = true AgentDestroy(name) end end
 end
 local function addTouchLights(scene)
     for _, name in ipairs({ GLOW, SPOTLIGHT }) do
@@ -276,12 +308,15 @@ local function objectAt(scene, player, hand, head, last)
                 inside = inside and e[axis] > lo[axis] and e[axis] < hi[axis]
             end
             far = math.sqrt(far)
-            if not inside and far < (name == last and 0.28 or 0.2) and far + size * 0.001 < bestFar then best, bestFar = name, far + size * 0.001 end      -- the smaller of two
+            if not inside and far < (name == last and 0.28 or 0.2) then
+                far = far + size * 0.001 - (name == last and 0.04 or 0)     -- the smaller of two, and no flicker between them
+                if far < bestFar then best, bestFar = name, far end
+            end
         end
     end
-    return best
+    return best, bestFar
 end
--- hands: 1 left, 2 right, 3 both are there; use: the hand whose trigger was pulled, or 0. Returns which of them touch something.
+-- hands: 1 left, 2 right, 3 both are there; use: the hand whose trigger was pulled, or 0. Returns which of them touch something, + 4 * those that have just begun to.
 local function updateTouch(canTouch, dt, hands, lx, ly, lz, rx, ry, rz, use)
     local scene = Game_GetScene()
     if touchScene ~= scene then touched, glowing, touchScene = {}, {}, scene end
@@ -293,11 +328,21 @@ local function updateTouch(canTouch, dt, hands, lx, ly, lz, rx, ry, rz, use)
         stopWalking()
         Game_OnMouseLUp({ agent = AgentFind(touched[use]), x = 0.5, y = 0.5 })
     end
+    local new = 0
     touchCheck = touchCheck - dt
     if touchCheck <= 0 then
         touchCheck = 0.05
         local head, at, spot = AgentGetWorldPos(CAM), { Vector(lx, ly, lz), Vector(rx, ry, rz) }, nil
-        for i = 1, 2 do touched[i] = (hands == i or hands == 3) and objectAt(scene, AgentGetName(player), at[i], head, touched[i]) or nil end
+        local found, far = {}, {}
+        for i = 1, 2 do if hands == i or hands == 3 then found[i], far[i] = objectAt(scene, AgentGetName(player), at[i], head, touched[i]) end end
+        if found[1] and found[2] then                       -- one hand at a time: the one that was first, or else is nearer
+            local first = touched[1] and 1 or touched[2] and 2 or far[1] <= far[2] and 1 or 2
+            found[3 - first] = nil
+        end
+        for i = 1, 2 do
+            local name = found[i]
+            if name ~= touched[i] then touched[i] = name showName(i, name) if name then new = new + 4 * i end end
+        end
         if next(touched) and not AgentExists(GLOW) then addTouchLights(scene) end
         for name in pairs(glowing) do if name ~= touched[1] and name ~= touched[2] and AgentExists(name) then setGlow(name, false) end end
         for i, name in pairs(touched) do
@@ -314,7 +359,8 @@ local function updateTouch(canTouch, dt, hands, lx, ly, lz, rx, ry, rz, use)
             end
         end
     end
-    return (touched[1] and 1 or 0) + (touched[2] and 2 or 0)
+    quietPopUp(next(touched) ~= nil)
+    return (touched[1] and 1 or 0) + (touched[2] and 2 or 0) + new
 end
 
 )LUA" R"LUA(
@@ -532,12 +578,12 @@ reg[5524822] = function(hands, lx, ly, lz, rx, ry, rz, use, shadows, enabled, dt
         if ok then touch = result else noTouch = 1 reg.TomiVR_problem = tostring(result) end
     end
     local front = mode == eModeMenu or mode == eModeDialog or mode == eModeDialogBox or mode == eModeInventory or mode == eModeExamine or mode == eModePaused
-    return (front and '0' or '1') .. touch .. view
+    return (front and '0' or '1') .. string.char(48 + touch) .. view
 end
 )LUA";
 
 namespace script {
-bool walkMode, firstPerson, moving, pointsAtScene; int touching; Touch touch; State state; Vec3 eye; float eyeYaw; char player[64];
+bool walkMode, firstPerson, moving, pointsAtScene; int touching, touched; Touch touch; State state; Vec3 eye; float eyeYaw; char player[64];
 static const int kRegistry = -10000, kFrameKey = 5524822;                          // LUA_REGISTRYINDEX, our function's slot
 static void** s_state;
 static int  (__cdecl* loadString)(void* L, const char* s);
@@ -564,7 +610,7 @@ static void LogError(void* L, const char* what) {
 }
 
 void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float windowYawDegrees, float windowPitchDegrees) {
-    static float retry; walkMode = firstPerson = pointsAtScene = false; touching = 0; state = GAME_CAMERA;
+    static float retry; walkMode = firstPerson = pointsAtScene = false; touching = touched = 0; state = GAME_CAMERA;
     const Touch t = touch; touch = {};
     void* L = s_state ? *s_state : nullptr; if (!L) return;
     if (retry > 0) { retry -= dt; return; }
@@ -582,7 +628,7 @@ void Frame(bool presenting, float dt, float turnDegrees, float stickX, float sti
     for (float a : args) pushNumber(L, a);
     if (pcall(L, _countof(args), 1, 0)) { LogError(L, "Follow camera"); retry = 1; }   // e.g. a scene is half loaded
     else if (const char* s = toLString(L, -1, nullptr)) {
-        int m = 0, f = 0; pointsAtScene = *s == '1'; if (*s) s++; if (*s) touching = *s++ - '0';
+        int m = 0, f = 0; pointsAtScene = *s == '1'; if (*s) s++; if (*s) { touching = (*s - '0') & 3; touched = (*s++ - '0') >> 2; }
         if (sscanf_s(s, "%*s %f %f %f %f %d %d %63s", &eye.x, &eye.y, &eye.z, &eyeYaw, &f, &m, player, (unsigned)sizeof player) == 7) {
             walkMode = !strncmp(s, "walk", 4); state = walkMode ? WALK : PANEL; firstPerson = f != 0; moving = m != 0;
         }

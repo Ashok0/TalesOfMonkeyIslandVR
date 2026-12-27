@@ -43,7 +43,7 @@ static void StickClicks(bool left, bool right) {
 // ---- controllers -----------------------------------------------------------------------
 namespace input {
 static XrActionSet set; static XrPath handPath[2];
-static XrAction aim, grip, click, move, run, inventory, menu, stick; static XrSpace aimSpace[2], gripSpace[2]; static int active = 1;
+static XrAction aim, grip, click, move, run, inventory, menu, stick, buzz; static XrSpace aimSpace[2], gripSpace[2]; static int active = 1;
 
 static XrPath P(const char* s) { XrPath p = XR_NULL_PATH; xrStringToPath(s_inst, s, &p); return p; }
 static void Make(XrAction& a, const char* name, XrActionType t) {
@@ -69,14 +69,14 @@ static void Init() {
     Make(aim, "aim", XR_ACTION_TYPE_POSE_INPUT); Make(grip, "grip", XR_ACTION_TYPE_POSE_INPUT); Make(click, "click", XR_ACTION_TYPE_FLOAT_INPUT);
     Make(move, "move", XR_ACTION_TYPE_VECTOR2F_INPUT);    Make(run, "run", XR_ACTION_TYPE_FLOAT_INPUT);
     Make(inventory, "inventory", XR_ACTION_TYPE_BOOLEAN_INPUT); Make(menu, "menu", XR_ACTION_TYPE_BOOLEAN_INPUT);
-    Make(stick, "stick_click", XR_ACTION_TYPE_BOOLEAN_INPUT);
+    Make(stick, "stick_click", XR_ACTION_TYPE_BOOLEAN_INPUT); Make(buzz, "vibration", XR_ACTION_TYPE_VIBRATION_OUTPUT);
     Suggest("/interaction_profiles/oculus/touch_controller", { { aim, "/input/aim/pose" }, { grip, "/input/grip/pose" }, { click, "/input/trigger/value" }, { move, "/input/thumbstick" }, { run, "/input/squeeze/value" },
-        { inventory, "R:/input/a/click" }, { inventory, "L:/input/x/click" }, { menu, "R:/input/b/click" }, { menu, "L:/input/y/click" }, { stick, "/input/thumbstick/click" } });
+        { inventory, "R:/input/a/click" }, { inventory, "L:/input/x/click" }, { menu, "R:/input/b/click" }, { menu, "L:/input/y/click" }, { stick, "/input/thumbstick/click" }, { buzz, "/output/haptic" } });
     Suggest("/interaction_profiles/valve/index_controller", { { aim, "/input/aim/pose" }, { grip, "/input/grip/pose" }, { click, "/input/trigger/value" }, { move, "/input/thumbstick" }, { run, "/input/squeeze/value" },
-        { inventory, "/input/a/click" }, { menu, "/input/b/click" }, { stick, "/input/thumbstick/click" } });
+        { inventory, "/input/a/click" }, { menu, "/input/b/click" }, { stick, "/input/thumbstick/click" }, { buzz, "/output/haptic" } });
     Suggest("/interaction_profiles/microsoft/motion_controller", { { aim, "/input/aim/pose" }, { grip, "/input/grip/pose" }, { click, "/input/trigger/value" }, { move, "/input/thumbstick" }, { run, "/input/squeeze/click" },
-        { inventory, "/input/trackpad/click" }, { menu, "/input/menu/click" }, { stick, "/input/thumbstick/click" } });
-    Suggest("/interaction_profiles/khr/simple_controller", { { aim, "/input/aim/pose" }, { grip, "/input/grip/pose" }, { click, "/input/select/click" }, { menu, "/input/menu/click" } });
+        { inventory, "/input/trackpad/click" }, { menu, "/input/menu/click" }, { stick, "/input/thumbstick/click" }, { buzz, "/output/haptic" } });
+    Suggest("/interaction_profiles/khr/simple_controller", { { aim, "/input/aim/pose" }, { grip, "/input/grip/pose" }, { click, "/input/select/click" }, { menu, "/input/menu/click" }, { buzz, "/output/haptic" } });
     XrSessionActionSetsAttachInfo ai{ XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO }; ai.countActionSets = 1; ai.actionSets = &set;
     Ok(xrAttachSessionActionSets(s_session, &ai), "xrAttachSessionActionSets");
     for (int h = 0; h < 2; h++) {
@@ -87,6 +87,12 @@ static void Init() {
 }
 static float F(XrAction a, int h) { XrActionStateGetInfo g{ XR_TYPE_ACTION_STATE_GET_INFO, nullptr, a, handPath[h] }; XrActionStateFloat s{ XR_TYPE_ACTION_STATE_FLOAT }; return XR_SUCCEEDED(xrGetActionStateFloat(s_session, &g, &s)) && s.isActive ? s.currentState : 0; }
 static bool Bo(XrAction a, int h) { XrActionStateGetInfo g{ XR_TYPE_ACTION_STATE_GET_INFO, nullptr, a, handPath[h] }; XrActionStateBoolean s{ XR_TYPE_ACTION_STATE_BOOLEAN }; return XR_SUCCEEDED(xrGetActionStateBoolean(s_session, &g, &s)) && s.isActive && s.currentState; }
+static void Vibrate(int h, float strength, int ms) {
+    if (!buzz || g_cfg.vibration <= 0) return;
+    XrHapticActionInfo i{ XR_TYPE_HAPTIC_ACTION_INFO, nullptr, buzz, handPath[h] }; XrHapticVibration v{ XR_TYPE_HAPTIC_VIBRATION };
+    v.amplitude = std::min(strength * g_cfg.vibration, 1.0f); v.duration = ms * 1000000LL; v.frequency = XR_FREQUENCY_UNSPECIFIED;
+    xrApplyHapticFeedback(s_session, &i, (XrHapticBaseHeader*)&v);
+}
 static bool Bo(XrAction a) { return Bo(a, 0) || Bo(a, 1); }
 static void ReleaseAll() { walkX = walkY = turn = 0; for (int k : std::initializer_list<int>{ VK_LBUTTON, 'W', 'A', 'S', 'D', VK_SHIFT, g_cfg.keyInventory, g_cfg.keyMenu }) focus::Press(k, false); }
 
@@ -127,7 +133,9 @@ static bool Update(const Mat4& head) {                   // returns whether ther
     static bool pulled[2], uses[2]; bool clicking = false;
     for (int h = 0; h < 2; h++) {
         const bool was = pulled[h]; pulled[h] = F(click, h) > 0.6f;
-        if (pulled[h] && !was && (uses[h] = script::touching >> h & 1)) script::touch.use = h + 1;     // what it touches, not what it points at
+        if (script::touched >> h & 1) Vibrate(h, 0.35f, 30);           // his hand has just met something
+        // While a hand touches something the cursor is hidden: its trigger uses that, and the other one does nothing.
+        if (pulled[h] && !was && (uses[h] = script::touching != 0) && script::touching >> h & 1) { script::touch.use = h + 1; Vibrate(h, 0.8f, 70); }
         if (pulled[h] && !uses[h]) { active = h; clicking = true; }    // last hand to pull the trigger points
     }
     for (int h = 0; h < 2; h++) handValid[h] = Locate(gripSpace[h], hand[h]);

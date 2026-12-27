@@ -58,8 +58,10 @@ sticks together to switch, or set `FirstPerson=1`; `EyeHeight` makes you taller 
 his arms and hands (or hook) follow the motion controllers. Without controllers his arms move as in the original game.
 `ShowBody=0` hides him completely.
 
-In first person you can also use things by hand. Whatever his hand touches lights up; pull the trigger of that hand to use it. The
-cursor still works, and is needed for what is out of his reach. In third person there is only the cursor.
+In first person you can also use things by hand. Whatever his hand touches lights up, its name appears above the hand and the
+controller vibrates; pull the trigger of that hand to use it. Meanwhile the cursor
+is hidden and the other hand can neither touch nor click anything. Lean over or crouch for things that are low or a little too far away. The
+cursor still works, and is needed for what is out of his reach. `Vibration` in `TomiVR.ini` sets how strong the vibration is (0 = off). In third person there is only the cursor.
 
 While you walk around you can point at anything you see: the area the cursor moves in turns along when you point past its
 edge, or without controllers when you look past it. Menus and the inventory open in front of you.
@@ -81,7 +83,8 @@ Mouse and keyboard work as always; WASD is relative to the view. Settings are ex
 - The logos that open episode 1 are shown in a window, like a diorama, because nothing was built around them.
 - The follow camera moves closer when it would leave the area around the walkable floor. It does not know about
   walls or props as such, so it can still end up inside one now and then: turn the view, or press Delete.
-- The cursor only reaches the area the original camera sees, because that is where the game accepts clicks.
+- Where Guybrush is not being walked around, such as in close-ups and conversations, the cursor only reaches the area the original
+  camera sees, because that is where the game accepts clicks. While you walk around it goes wherever you point.
   Menus and text lie on a plane that covers exactly this area, so in zoomed-in shots text is small.
   `UIScale` enlarges it, but the cursor then no longer lines up with objects in the scene.
 - Depth of field is off by default (`DepthOfField=1` restores it).

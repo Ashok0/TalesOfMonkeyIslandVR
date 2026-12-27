@@ -41,6 +41,7 @@ struct Config {
     float snapTurn       = 0;        // degrees per flick, 0 = smooth
     bool  controllers    = true;
     float cursorSmoothing = 1.0f;    // 0 = none
+    float vibration      = 1.0f;     // of the controllers, 0 = none
     int   keyInventory   = 'I';
     int   keyMenu        = VK_ESCAPE;
     // Simulated headset, for development without hardware
@@ -134,7 +135,7 @@ namespace script {                                      // Script.cpp
     extern bool firstPerson; extern Vec3 eye; extern float eyeYaw; extern bool moving; extern char player[64];   // our camera's place (game units, radians, without the window's turn) and whose
     extern bool pointsAtScene;                          // the cursor is for things in the scene, not for a menu, the inventory or a choice of answers
     struct Touch { Vec3 at[2]; int hands, use; };       // first person: his fingers (world space), 1 left + 2 right are there, the hand (1, 2) that uses what it touches
-    extern Touch touch; extern int touching;            // for the next Frame; 1 left + 2 right touch something that can be used
+    extern Touch touch; extern int touching, touched;   // for the next Frame; 1 left or 2 right touches something that can be used, or has just begun to
     extern bool walkMode;                               // the follow camera is on and Guybrush can be steered
 }
 namespace xr {                                          // OpenXR.cpp

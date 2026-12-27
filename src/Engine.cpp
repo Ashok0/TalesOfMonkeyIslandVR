@@ -71,7 +71,7 @@ static bool IsOverlayScene(void* scene) { return _strnicmp(SceneName(scene), "fx
 // Hand out copies whose projection continues onto the UI plane. (Copies, because the engine
 // caches these cameras by matrix and ours change with every head movement.)
 using FnScreenCam = void*(__cdecl*)(const Mat4* proj);
-static FnScreenCam oScreenCam; static Mat4 s_clipToUi, s_clipToText, s_clipToCursor, s_clipToView; static bool s_menuOpen;
+static FnScreenCam oScreenCam; static Mat4 s_clipToUi, s_clipToText, s_clipToCursor, s_clipToView, s_clipToName[2]; static bool s_menuOpen;
 enum { CAM_SIZE = 0x248, SCREEN_CAMS = 1024 };
 static uint8_t s_screenCams[SCREEN_CAMS][CAM_SIZE]; static void* s_screenSrc[SCREEN_CAMS]; static int s_screenCamCount;
 static void* __cdecl hkScreenCam(const Mat4* proj) {
@@ -89,7 +89,8 @@ static void* __cdecl hkScreenCam(const Mat4* proj) {
     // text has 1080, the cursor those of the window. Should these be 600 too, its depth offset is still -0, not 0.
     bool dimmer = s_menuOpen && fabsf(proj->m[1][1] * 600 - 2) < 1e-3f && !std::signbit(proj->m[3][2]);
     bool fade = fabsf(proj->m[1][1] * 1084 - 2) < 1e-3f && proj->m[2][2] < 0.5f;       // marked by the script; text has a depth range of 100
-    Mat4 m = *proj * (dimmer || fade ? s_clipToView : proj->m[2][2] < 0.5f ? s_clipToText : s_clipToUi);
+    int name = -1; for (int h = 0; h < 2; h++) if (fabsf(proj->m[1][1] * (1088 + 4 * h) - 2) < 1e-3f && proj->m[2][2] < 0.5f) name = h;   // likewise: what a hand touches
+    Mat4 m = *proj * (name >= 0 ? s_clipToName[name] : dimmer || fade ? s_clipToView : proj->m[2][2] < 0.5f ? s_clipToText : s_clipToUi);
     // The cursor has a virtual screen of its own, as large as the picture in the window. Move it to where the controller points.
     const RECT r = Picture(); float dx = 0, dy = 0;
     const bool flat = proj->m[2][2] > 0.5f && std::signbit(proj->m[3][2]);             // unlike text and the dimmer, whose screens may be as large
@@ -97,6 +98,7 @@ static void* __cdecl hkScreenCam(const Mat4* proj) {
         focus::CursorOffset(dx, dy);
         Mat4 shift = Mat4::Identity(); shift.m[3][0] = dx * 2 / (r.right - r.left); shift.m[3][1] = -dy * 2 / (r.bottom - r.top);
         m = *proj * shift * s_clipToCursor;
+        if (script::touching) for (auto& row : m.m) row[2] = 2 * row[3];           // out of sight, beyond the far plane
     }
     // The cursor lies exactly on the far plane. Pull everything in by more than the rounding error, or it is
     // clipped in some frames and not in others while the head moves: it flickers.
@@ -314,6 +316,21 @@ static void ReadSurface() {
     s_surface = i == d3d::PROBES ? s_probeK[i - 1] : (s_probeK[i - 1] + s_probeK[i]) * 0.5f;
 }
 
+// The name of what a hand touches floats a little above the hand and faces the viewer. (tracking space, metres)
+static Vec3 s_fingers[2], s_headAt;
+static void FindFingers() {                              // where they are drawn; without a body, where the viewer's are
+    for (int h = 0; h < 2; h++) s_fingers[h] = g_cfg.showBody && body::posed[h] ? TransformPoint(body::fingers[h], InverseRigid(ViewerFrame())) * (1 / g_cfg.worldScale) : xr::hand[h].Row(3) - xr::hand[h].Row(1) * 0.06f;
+}
+static Mat4 ClipToName(const EyeView& eye, const Mat4& toEye, int h) {
+    Vec3 at = s_fingers[h]; at.y = std::max(at.y, xr::hand[h].m[3][1]) + 0.09f; Vec3 back = s_headAt - at;
+    const float far_ = std::max(sqrtf(Dot(back, back)), 0.2f);
+    back = Normalize(back); Vec3 right = Cross({ 0, 1, 0 }, back); right = Dot(right, right) > 1e-4f ? Normalize(right) : s_headRight;
+    Mat4 frame = Mat4::Identity(); frame.SetRow(0, right); frame.SetRow(1, Cross(back, right)); frame.SetRow(2, back);
+    const float distance = std::max(far_ - 0.05f, 0.15f), halfH = distance * 0.45f;      // on the viewer's side of the hand; always looks equally large
+    frame.SetRow(3, at + back * far_);
+    return ClipToPlane(eye, toEye, frame, halfH * uiHalfW / uiHalfH, halfH, distance);
+}
+
 static void SetEye(const EyeView& eye) {
     const float s = g_cfg.worldScale;
     Mat4 pose = eye.pose; pose.SetRow(3, pose.Row(3) * s);
@@ -322,6 +339,7 @@ static void SetEye(const EyeView& eye) {
     s_clipToText = ClipToPlane(eye, toEye, s_textFrame, uiHalfW, uiHalfH, g_cfg.uiDistance);
     s_clipToCursor = ClipToPlane(eye, toEye, uiFrame, uiHalfW * s_reach, uiHalfH * s_reach, g_cfg.uiDistance * s_reach);
     s_clipToView = ClipToView(eye, toEye, 0);
+    for (int h = 0; h < 2; h++) s_clipToName[h] = ClipToName(eye, toEye, h);
     s_screenCamCount = 0;
     if (s_diorama) d3d::MaskAround(InverseRigid(eye.pose) * ProjectionRH(eye.fov, 0.01f, 1000), uiHalfW / g_cfg.uiScale, uiHalfH / g_cfg.uiScale, g_cfg.uiDistance);
     else d3d::MaskOff();
@@ -419,6 +437,7 @@ static bool __cdecl hkRenderFrame() {
     s_menuOpen = false; for (auto& o : s_over) s_menuOpen |= o.menu;
     ReachCursor(dt);
     s_headRight = Normalize(eyes[0].pose.Row(0) + eyes[1].pose.Row(0)); s_headBack = Normalize(eyes[0].pose.Row(2) + eyes[1].pose.Row(2));
+    s_headAt = (eyes[0].pose.Row(3) + eyes[1].pose.Row(3)) * 0.5f;
     PoseBody(eyes, dt);
     bool result = false; int got = 0;
     s_applying = true;
@@ -430,6 +449,7 @@ static bool __cdecl hkRenderFrame() {
         got += d3d::capturedThisPass;
     }
     d3d::captureEye = -1; s_applying = false; d3d::MaskOff();
+    FindFingers();
     body::End();
     for (auto& o : s_over) {
         At<Mat4>(o.cam, CAM_VIEW) = o.savedView; At<Mat4>(o.cam, CAM_PROJ) = o.savedProj;

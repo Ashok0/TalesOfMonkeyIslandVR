@@ -47,6 +47,7 @@ void ConfigLoad() {
     c.shadows         = std::clamp(GetF("VR", "Shadows", c.shadows), 0.0f, 1.0f);
     c.controllers     = GetI("Input", "Controllers", c.controllers) != 0;
     c.cursorSmoothing = std::clamp(GetF("Input", "CursorSmoothing", c.cursorSmoothing), 0.0f, 10.0f);
+    c.vibration = std::clamp(GetF("Input", "Vibration", c.vibration), 0.0f, 3.0f);
     c.keyInventory    = GetI("Input", "InventoryKey", c.keyInventory);
     c.keyMenu         = GetI("Input", "MenuKey", c.keyMenu);
     c.simulate        = GetI("Simulate", "Enabled", c.simulate) != 0;
