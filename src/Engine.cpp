@@ -90,6 +90,13 @@ static void* __cdecl hkScreenCam(const Mat4* proj) {
     bool dimmer = s_menuOpen && fabsf(proj->m[1][1] * 600 - 2) < 1e-3f && !std::signbit(proj->m[3][2]);
     bool fade = fabsf(proj->m[1][1] * 1084 - 2) < 1e-3f && proj->m[2][2] < 0.5f;       // marked by the script; text has a depth range of 100
     Mat4 m = *proj * (dimmer || fade ? s_clipToView : s_clipToUi);
+    // The cursor has a virtual screen of its own, as large as the picture in the window. Move it to where the controller points.
+    const RECT r = Picture(); float dx, dy;
+    const bool flat = proj->m[2][2] > 0.5f && std::signbit(proj->m[3][2]);             // unlike text and the dimmer, whose screens may be as large
+    if (flat && fabsf(proj->m[1][1] * (r.bottom - r.top) - 2) < 1e-3f && fabsf(proj->m[0][0] * (r.right - r.left) - 2) < 1e-3f && focus::CursorOffset(dx, dy)) {
+        Mat4 shift = Mat4::Identity(); shift.m[3][0] = dx * 2 / (r.right - r.left); shift.m[3][1] = -dy * 2 / (r.bottom - r.top);
+        m = *proj * shift * s_clipToUi;
+    }
     // The cursor lies exactly on the far plane. Pull everything in by more than the rounding error, or it is
     // clipped in some frames and not in others while the head moves: it flickers.
     for (auto& row : m.m) row[2] -= 1e-5f * row[3];
@@ -106,12 +113,13 @@ static void __cdecl hkLetterbox(int w, int h, int* x, int* y, int* vw, int* vh) 
 }
 using FnViewportRect = int*(__cdecl*)(int*); static FnViewportRect oViewportRect;
 static int* __cdecl hkViewportRect(int* out) {
-    RECT rc;
-    if (!xr::active || !GetClientRect(d3d::window, &rc) || rc.right < 1 || rc.bottom < 1) return oViewportRect(out);
-    int v[4]; oLetterbox(rc.right, rc.bottom, &v[0], &v[1], &v[2], &v[3]);
+    const SIZE c = d3d::ClientSize();
+    if (!xr::active || c.cx < 1 || c.cy < 1) return oViewportRect(out);
+    int v[4]; oLetterbox(c.cx, c.cy, &v[0], &v[1], &v[2], &v[3]);
     out[0] = v[0]; out[1] = v[1]; out[2] = v[0] + v[2]; out[3] = v[1] + v[3];
     return out;
 }
+RECT Picture() { int v[4]{}; hkViewportRect(v); return { v[0], v[1], v[2], v[3] }; }
 using FnVoid = void(__cdecl*)(); static FnVoid oDrawBars;
 static void __cdecl hkDrawBars() { if (!xr::active) oDrawBars(); }
 
@@ -129,6 +137,9 @@ static void PlanesFrom(const Mat4& vp, float out[5][4]) {
 }
 
 
+// The unmoved viewer while our own camera is used: upright, looking along -z.
+static Mat4 ViewerFrame() { return PoseToMatrix(0, cosf(script::eyeYaw / 2), 0, -sinf(script::eyeYaw / 2), script::eye); }
+
 // Keep the horizon level, except in shots that look down (or up) so steeply that the subject would
 // end up out of sight: then only the part beyond the limit is applied to the world.
 static Mat4 LevelAnchor(const Mat4& cam) {
@@ -136,6 +147,37 @@ static Mat4 LevelAnchor(const Mat4& cam) {
     float pitch = asinf(std::clamp(-cam.m[2][1], -1.0f, 1.0f)), lim = g_cfg.maxLookAngle * 0.0174533f;
     float extra = pitch > lim ? pitch - lim : pitch < -lim ? pitch + lim : 0;
     return PoseToMatrix(sinf(extra / 2), 0, 0, cosf(extra / 2), { 0, 0, 0 }) * level;
+}
+
+// ---- the travelling window ----
+static float s_windowYaw, s_windowPitch, s_dt;           // relative to the unmoved viewer; left and up are positive
+static Mat4 WindowFrame() {
+    return PoseToMatrix(sinf(s_windowPitch / 2), 0, 0, cosf(s_windowPitch / 2), { 0, 0, 0 }) * PoseToMatrix(0, sinf(s_windowYaw / 2), 0, cosf(s_windowYaw / 2), { 0, 0, 0 });
+}
+static float Wrap(float a) { return a - 6.2831853f * floorf(a / 6.2831853f + 0.5f); }
+void AimWindow(const Mat4* pointer, const Mat4& head) {
+    static script::State last; static float target; const bool entered = script::state != last; last = script::state;
+    if (last == script::GAME_CAMERA) { s_windowYaw = s_windowPitch = 0; return; }
+    if (last == script::PANEL) {                         // upright, and ahead of the viewer if it is not nearly so already
+        if (entered) {
+            Vec3 right = head.Row(0); float gaze = atan2f(-right.z, right.x);
+            target = s_windowYaw; if (fabsf(Wrap(gaze - target)) > atanf(0.5f * uiHalfW / g_cfg.uiDistance)) target = gaze;
+        }
+        const float k = 1 - expf(-s_dt * 12);
+        s_windowYaw = Wrap(s_windowYaw + Wrap(target - s_windowYaw) * k); s_windowPitch -= s_windowPitch * k;
+    } else {
+        const Mat4& ray = pointer ? *pointer : head; const float margin = pointer ? 0.8f : 0.6f, r = g_cfg.uiDistance;
+        const Vec3 o = ray.Row(3), d = ray.Row(2) * -1.0f; const float b = Dot(o, d), q = b * b - Dot(o, o) + r * r;
+        if (q < 0) return;
+        const Vec3 p = o + d * (sqrtf(q) - b);           // where it points, at the distance of the window
+        auto beyond = [](float a, float limit) { return a > limit ? a - limit : a < -limit ? a + limit : 0; };
+        for (int i = 0; i < 6; i++) {                    // the two angles are not quite independent
+            const Vec3 l = TransformDir(p, InverseRigid(WindowFrame()));
+            s_windowYaw = Wrap(s_windowYaw - beyond(atan2f(l.x, -l.z), atanf(margin * uiHalfW / r)));
+            s_windowPitch = std::clamp(s_windowPitch + beyond(atan2f(l.y, sqrtf(l.x * l.x + l.z * l.z)), atanf(margin * uiHalfH / r)), -1.1f, 1.1f);
+        }
+    }
+    uiFrame = WindowFrame();
 }
 
 static void CollectCameras(bool log) {
@@ -163,6 +205,9 @@ static void CollectCameras(bool log) {
             // Scaled so that the near plane, where the game's picture starts, coincides with the window.
             s_diorama = IsDioramaShot(sc, cam) ? At<float>(cam, CAM_NEAR) / g_cfg.uiDistance : 0;
             o.anchor = g_cfg.levelHorizon && !s_diorama ? LevelAnchor(camWorld) : camWorld;
+            // Our own camera only turns the window.
+            Vec3 off = camWorld.Row(3) - script::eye;
+            if (script::state != script::GAME_CAMERA && Dot(off, off) < 1e-4f) { o.anchor = ViewerFrame(); o.anchor.SetRow(3, camWorld.Row(3)); }
             main = cam;                                  // drawn last = on top
         }
         s_over.push_back(o);
@@ -275,7 +320,7 @@ static bool HotKeys() {
 static float UpdateFollowCamera(const EyeView* eyes) {     // returns the time since the last frame
     static LARGE_INTEGER f, last; LARGE_INTEGER now; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&f);
     float dt = last.QuadPart ? std::min((float)(now.QuadPart - last.QuadPart) / f.QuadPart, 0.1f) : 0; last = now;
-    if (!eyes) { script::Frame(false, dt, 0, 0, 0, 0); return dt; }
+    if (!eyes) { script::Frame(false, dt, 0, 0, 0, 0, 0, 0); return dt; }
     float turn = fabsf(xr::turn) > 0.2f ? xr::turn : 0;
     if (GetForegroundWindow() == d3d::window) turn += (GetAsyncKeyState('E') & 0x8000 ? 1.0f : 0) - (GetAsyncKeyState('Q') & 0x8000 ? 1.0f : 0);
     turn = std::clamp(turn, -1.0f, 1.0f);
@@ -289,7 +334,10 @@ static float UpdateFollowCamera(const EyeView* eyes) {     // returns the time s
     Vec3 back = eyes[0].pose.Row(2); float head = back.x * back.x + back.z * back.z > 0.01f ? atan2f(back.x, back.z) : 0;
     float x = xr::walkX, y = xr::walkY; if (x * x + y * y < 0.3f * 0.3f) x = y = 0;
     float l = sqrtf(x * x + y * y); if (l > 0) { x /= l; y /= l; }                  // the game has one walking speed
-    script::Frame(true, dt, degrees, x * cosf(head) - y * sinf(head), y * cosf(head) + x * sinf(head), head * 57.29578f);
+    // The game's directions are relative to its camera, and foreshortened by the camera's pitch.
+    const float a = head - s_windowYaw, forward = (y * cosf(a) + x * sinf(a)) / cosf(s_windowPitch);
+    script::Frame(true, dt, degrees, x * cosf(a) - y * sinf(a), forward, head * 57.29578f, s_windowYaw * 57.29578f, s_windowPitch * 57.29578f);
+    s_dt = dt;
     return dt;
 }
 
@@ -298,7 +346,7 @@ static void PoseBody(const EyeView* eyes, float dt) {
     if (!script::firstPerson || !g_cfg.showBody) return;
     const float s = g_cfg.worldScale;
     body::View v; strcpy_s(v.player, script::player); v.moving = script::moving;
-    v.rig = PoseToMatrix(0, cosf(script::eyeYaw / 2), 0, -sinf(script::eyeYaw / 2), script::eye);   // cameras look along -z
+    v.rig = ViewerFrame();
     auto toWorld = [&](Mat4 m) { m.SetRow(3, m.Row(3) * s); return m * v.rig; };
     Mat4 head = eyes[0].pose; head.SetRow(0, s_headRight); head.SetRow(1, Normalize(Cross(s_headBack, s_headRight))); head.SetRow(2, s_headBack);
     head.SetRow(3, (eyes[0].pose.Row(3) + eyes[1].pose.Row(3)) * 0.5f);

@@ -21,8 +21,9 @@ By hand: copy `d3d9.dll`, `openxr_loader.dll` and `TomiVR.ini` into each `Tales 
 
 1. Connect the headset first, and make sure its software is the active OpenXR runtime. The game is a 32-bit
    program, so the runtime must support 32-bit applications (Virtual Desktop's and SteamVR's do).
-2. Start an episode as usual. The picture keeps running if another window gets the focus, but controls
-   only work while the game window has it.
+2. Start an episode as usual. You can use other windows meanwhile, or minimise the game: the motion
+   controllers keep working and leave the desktop mouse alone. Mouse and keyboard only reach the game while its window
+   has the focus, and then the controllers move the desktop mouse.
 
 Without a headset the game simply runs as normal. `TomiVR.log` next to the exe says what happened.
 
@@ -56,6 +57,10 @@ First person shows the same parts of the game through Guybrush's eyes, and the v
 sticks together to switch, or set `FirstPerson=1`; `EyeHeight` makes you taller or shorter. Look down and you see his body;
 his arms and hands (or hook) follow the motion controllers. Without controllers his arms move as in the original game.
 `ShowBody=0` hides him completely.
+
+While you walk around you can point at anything you see: the area the cursor moves in turns along when you point past its
+edge, or without controllers when you look past it. Menus and the inventory open in front of you.
+The cursor is steadied while your hand is nearly still; `CursorSmoothing` in `TomiVR.ini` sets how much (0 = off).
 
 Mouse and keyboard work as always; WASD is relative to the view. Settings are explained in `TomiVR.ini`.
 

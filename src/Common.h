@@ -39,6 +39,7 @@ struct Config {
     float turnSpeed      = 120.0f;   // degrees/s, right stick or Q/E
     float snapTurn       = 0;        // degrees per flick, 0 = smooth
     bool  controllers    = true;
+    float cursorSmoothing = 1.0f;    // 0 = none
     int   keyInventory   = 'I';
     int   keyMenu        = VK_ESCAPE;
     // Simulated headset, for development without hardware
@@ -83,7 +84,7 @@ struct EyeView { Mat4 pose; Fov fov; };                 // pose: eye -> tracking
 namespace d3d {                                         // D3D9.cpp
     IDirect3D9* CreateD3D9(UINT sdk);
     extern IDirect3DDevice9Ex* device;
-    extern HWND window;
+    extern HWND window; SIZE ClientSize();
     extern bool capturedThisPass;                       // set when Present was intercepted
     extern int  captureEye;                             // 0/1 while the engine renders an eye, else -1
     HANDLE SharedEyeHandle(int eye);
@@ -95,11 +96,19 @@ namespace d3d {                                         // D3D9.cpp
     void   MaskOff();
     extern uint32_t eyeW, eyeH;
 }
+namespace focus {                                       // Focus.cpp
+    void Install(); void Update();                      // Update once a frame while the controllers are read
+    void Press(int key, bool down); void MoveCursor(float u, float v); bool CursorOffset(float& x, float& y); bool Ignore(UINT message, LPARAM l);
+}
 namespace engine {                                      // Engine.cpp
+    RECT Picture();                                     // the part of the window that the game draws in
     bool Install();
     void SetResolution(uint32_t w, uint32_t h);
     extern Mat4  uiFrame;                               // UI plane -> recentred tracking space (metres)
     extern float uiHalfW, uiHalfH;                      // metres
+    // The UI plane is a window that only covers the game camera's narrow view. While walking around it turns along when
+    // the pointer (or without one the head) leaves it. Once per frame, before the cursor is placed.
+    void AimWindow(const Mat4* pointer, const Mat4& head);
 }
 namespace body {                                        // Body.cpp
     struct View { Mat4 rig, head, hand[2]; bool handValid[2], moving; char player[64]; };   // world space, game units; rig: the unmoved viewer
@@ -111,8 +120,10 @@ namespace body {                                        // Body.cpp
 namespace script {                                      // Script.cpp
     bool Install(uint8_t* run, uint8_t* top, uint8_t* str, uint8_t* num, uint8_t* raw, uint8_t* typ);
     // Once per frame, before the cameras are read. Turning right is positive, a head turned left is positive.
-    void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float headYawDegrees);
-    extern bool firstPerson; extern Vec3 eye; extern float eyeYaw; extern bool moving; extern char player[64];   // in first person: where the view is (game units, radians) and whose
+    void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float headYawDegrees, float windowYawDegrees, float windowPitchDegrees);
+    enum State { GAME_CAMERA, WALK, PANEL };            // PANEL: our camera stays, under a menu, the inventory or a remark
+    extern State state;
+    extern bool firstPerson; extern Vec3 eye; extern float eyeYaw; extern bool moving; extern char player[64];   // our camera's place (game units, radians, without the window's turn) and whose
     extern bool walkMode;                               // the follow camera is on and Guybrush can be steered
 }
 namespace xr {                                          // OpenXR.cpp

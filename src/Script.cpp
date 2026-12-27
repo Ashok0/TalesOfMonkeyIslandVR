@@ -197,7 +197,7 @@ local function hideInGrave(player)
 end
 
 -- wantDist = 0: first person
-reg[5524822] = function(enabled, dt, turn, stickX, stickY, headYaw, wantDist, height, side, autoTurn, showBody)
+reg[5524822] = function(enabled, dt, turn, stickX, stickY, headYaw, wantDist, height, side, autoTurn, showBody, windowYaw, windowPitch)
     markFade()
     hideInventoryDimmer()
     local mode = Game_GetMode()
@@ -271,16 +271,16 @@ reg[5524822] = function(enabled, dt, turn, stickX, stickY, headYaw, wantDist, he
         local free = math.min(freeDistance(player, p, fx, fz, side, wantDist), clickLimit)
         dist = dist + (free - dist) * (1 - math.exp(-dt * (free < dist and 10 or 2)))
     end
-    AgentSetWorldPos(CAM, Vector(pos.x - fx * dist - fz * side, pos.y + height, pos.z - fz * dist + fx * side))
-    AgentSetWorldRot(CAM, Vector(0, yaw, 0))
-    local state = mode == eModeNavigate and 'walk' or 'hold'
-    if dist ~= 0 then return state end
-    return string.format('%s %f %f %f %f %d %s', state, pos.x, pos.y + height, pos.z, math.rad(yaw), DirectControl_IsMoving() and 1 or 0, AgentGetName(player))
+    local at = Vector(pos.x - fx * dist - fz * side, pos.y + height, pos.z - fz * dist + fx * side)
+    AgentSetWorldPos(CAM, at)
+    AgentSetWorldRot(CAM, Vector(-windowPitch, yaw + windowYaw, 0))                  -- the picture's window; the view does not turn
+    return string.format('%s %f %f %f %f %d %d %s', mode == eModeNavigate and 'walk' or 'panel', at.x, at.y, at.z, math.rad(yaw),
+                         dist == 0 and 1 or 0, DirectControl_IsMoving() and 1 or 0, AgentGetName(player))
 end
 )LUA";
 
 namespace script {
-bool walkMode, firstPerson, moving; Vec3 eye; float eyeYaw; char player[64];
+bool walkMode, firstPerson, moving; State state; Vec3 eye; float eyeYaw; char player[64];
 static const int kRegistry = -10000, kFrameKey = 5524822;                          // LUA_REGISTRYINDEX, our function's slot
 static void** s_state;
 static int  (__cdecl* loadString)(void* L, const char* s);
@@ -306,8 +306,8 @@ static void LogError(void* L, const char* what) {
     const char* s = toLString(L, -1, nullptr); Log("%s: %s", what, s ? s : "?");
 }
 
-void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float headYawDegrees) {
-    static float retry; walkMode = firstPerson = false;
+void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float headYawDegrees, float windowYawDegrees, float windowPitchDegrees) {
+    static float retry; walkMode = firstPerson = false; state = GAME_CAMERA;
     void* L = s_state ? *s_state : nullptr; if (!L) return;
     if (retry > 0) { retry -= dt; return; }
     rawGetI(L, kRegistry, kFrameKey);
@@ -319,12 +319,14 @@ void Frame(bool presenting, float dt, float turnDegrees, float stickX, float sti
     }
     const bool first = g_cfg.firstPerson;                // the view never turns by itself then: that makes people sick
     const float args[] = { presenting && (g_cfg.followCamera || first) ? 1.0f : 0.0f, dt, turnDegrees, stickX, stickY, headYawDegrees,
-                           first ? 0 : g_cfg.followDistance, first ? g_cfg.eyeHeight : g_cfg.followHeight, first ? 0 : g_cfg.followShoulder, first ? 0 : g_cfg.followAutoTurn, g_cfg.showBody && body::available ? 1.0f : 0.0f };
+                           first ? 0 : g_cfg.followDistance, first ? g_cfg.eyeHeight : g_cfg.followHeight, first ? 0 : g_cfg.followShoulder, first ? 0 : g_cfg.followAutoTurn, g_cfg.showBody && body::available ? 1.0f : 0.0f, windowYawDegrees, windowPitchDegrees };
     for (float a : args) pushNumber(L, a);
     if (pcall(L, _countof(args), 1, 0)) { LogError(L, "Follow camera"); retry = 1; }   // e.g. a scene is half loaded
     else if (const char* s = toLString(L, -1, nullptr)) {
-        int m = 0; walkMode = !strncmp(s, "walk", 4);
-        firstPerson = sscanf_s(s, "%*s %f %f %f %f %d %63s", &eye.x, &eye.y, &eye.z, &eyeYaw, &m, player, (unsigned)sizeof player) == 6; moving = m != 0;
+        int m = 0, f = 0;
+        if (sscanf_s(s, "%*s %f %f %f %f %d %d %63s", &eye.x, &eye.y, &eye.z, &eyeYaw, &f, &m, player, (unsigned)sizeof player) == 7) {
+            walkMode = !strncmp(s, "walk", 4); state = walkMode ? WALK : PANEL; firstPerson = f != 0; moving = m != 0;
+        }
     }
     setTop(L, -2);
 }

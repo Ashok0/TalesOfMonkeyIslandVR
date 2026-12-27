@@ -74,6 +74,7 @@ copy /Y "$(ProjectDir)TomiVR.ini" "$(OutDir)" &gt;nul</Command>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="src\Body.cpp" />
+    <ClCompile Include="src\Focus.cpp" />
     <ClCompile Include="src\Common.cpp" />
     <ClCompile Include="src\D3D9.cpp" />
     <ClCompile Include="src\Engine.cpp" />

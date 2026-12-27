@@ -52,6 +52,10 @@ static bool CreateEyeTargets() {
     return true;
 }
 HANDLE SharedEyeHandle(int eye) { return s_shared[eye]; }
+SIZE ClientSize() {                                      // a minimised window has none: then the last one
+    static SIZE last; RECT rc; if (GetClientRect(window, &rc) && rc.right > 0 && rc.bottom > 0) last = { rc.right, rc.bottom };
+    return last;
+}
 
 // The viewer stands in a large black box whose front has a hole.
 struct MaskVertex { float x, y, z; };
@@ -188,6 +192,7 @@ static LRESULT CALLBACK VrWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     // The game hides its cursor when the desktop mouse leaves the window and shows it again on the next move.
     // With a controller steering the mouse that makes the cursor flicker.
     if (xr::active && m == WM_MOUSELEAVE) return 0;
+    if (focus::Ignore(m, l)) return 0;
     return uni ? CallWindowProcW(s_wndProc, h, m, w, l) : CallWindowProcA(s_wndProc, h, m, w, l);
 }
 
@@ -228,7 +233,7 @@ IDirect3D9* CreateD3D9(UINT sdk) {
     if (!ex || FAILED(ex(sdk, &o))) { Log("D3D9Ex unavailable"); return plain(sdk); }
     if (engine::Install()) xr::active = xr::Init();
     if (!xr::active) { o->Release(); Log("VR inactive - the game runs normally"); return plain(sdk); }
-    if (!oCreate) Hook(o, 16, &hkCreateDevice, &oCreate);
+    if (!oCreate) { Hook(o, 16, &hkCreateDevice, &oCreate); focus::Install(); }
     return o;
 }
 

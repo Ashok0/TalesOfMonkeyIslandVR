@@ -1,5 +1,6 @@
 // OpenXR session, head tracking, frame submission and controller input.
 #include "Common.h"
+#include "MinHook.h"
 #include <dxgi1_2.h>
 #define XR_USE_GRAPHICS_API_D3D11
 #define XR_USE_PLATFORM_WIN32
@@ -87,19 +88,7 @@ static void Init() {
 static float F(XrAction a, int h) { XrActionStateGetInfo g{ XR_TYPE_ACTION_STATE_GET_INFO, nullptr, a, handPath[h] }; XrActionStateFloat s{ XR_TYPE_ACTION_STATE_FLOAT }; return XR_SUCCEEDED(xrGetActionStateFloat(s_session, &g, &s)) && s.isActive ? s.currentState : 0; }
 static bool Bo(XrAction a, int h) { XrActionStateGetInfo g{ XR_TYPE_ACTION_STATE_GET_INFO, nullptr, a, handPath[h] }; XrActionStateBoolean s{ XR_TYPE_ACTION_STATE_BOOLEAN }; return XR_SUCCEEDED(xrGetActionStateBoolean(s_session, &g, &s)) && s.isActive && s.currentState; }
 static bool Bo(XrAction a) { return Bo(a, 0) || Bo(a, 1); }
-static void Key(int vk, bool down) {                     // sends only on change
-    static bool st[256]; if (vk <= 0 || vk > 255 || st[vk] == down) return; st[vk] = down;
-    INPUT i{}; i.type = INPUT_KEYBOARD; i.ki.wVk = (WORD)vk; i.ki.wScan = (WORD)MapVirtualKeyA(vk, MAPVK_VK_TO_VSC); i.ki.dwFlags = down ? 0 : KEYEVENTF_KEYUP; SendInput(1, &i, sizeof i);
-}
-static void Mouse(bool down) { static bool st; if (st == down) return; st = down; INPUT i{}; i.type = INPUT_MOUSE; i.mi.dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP; SendInput(1, &i, sizeof i); }
-// The game re-evaluates what is under the cursor only on real mouse input, so SetCursorPos is not enough.
-static void MoveMouse(int x, int y) {
-    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN), vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    INPUT i{}; i.type = INPUT_MOUSE; i.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-    i.mi.dx = (LONG)(((x - vx) * 65536LL + 32768) / std::max(vw, 1)); i.mi.dy = (LONG)(((y - vy) * 65536LL + 32768) / std::max(vh, 1));
-    SendInput(1, &i, sizeof i);
-}
-static void ReleaseAll() { walkX = walkY = turn = 0; Mouse(false); for (int k : std::initializer_list<int>{ 'W', 'A', 'S', 'D', VK_SHIFT, g_cfg.keyInventory, g_cfg.keyMenu }) Key(k, false); }
+static void ReleaseAll() { walkX = walkY = turn = 0; for (int k : std::initializer_list<int>{ VK_LBUTTON, 'W', 'A', 'S', 'D', VK_SHIFT, g_cfg.keyInventory, g_cfg.keyMenu }) focus::Press(k, false); }
 
 static bool Locate(XrSpace space, Mat4& pose) {           // in recentred tracking space
     XrSpaceLocation loc{ XR_TYPE_SPACE_LOCATION };
@@ -108,26 +97,51 @@ static bool Locate(XrSpace space, Mat4& pose) {           // in recentred tracki
     pose = ToMat(loc.pose) * InverseRigid(s_center); return true;
 }
 
-static void Update() {
-    handValid[0] = handValid[1] = false;
-    if (!set || !g_cfg.controllers) return;
+// Steadies the pointer: heavily while the hand is nearly still, hardly at all while it moves fast ("1 euro" filter).
+struct Smooth {
+    Vec3 value{}, last{}, speed{};
+    void Step(Vec3 v, float dt, float degrees) {         // degrees: what one unit moves the pointer
+        auto weight = [&](float hz) { return dt / (dt + 1 / (6.2832f * hz)); };
+        speed = speed + ((v - last) * (1 / dt) - speed) * weight(1); last = v;
+        const float s = g_cfg.cursorSmoothing, moving = sqrtf(Dot(speed, speed)) * degrees;
+        value = value + (v - value) * weight((1.2f + 0.7f * moving) / s);
+    }
+};
+static void Steady(Mat4& pointer) {
+    static Smooth at, dir; static XrTime then; static int hand = -1; static Mat4 center;
+    const float dt = (s_frame.predictedDisplayTime - then) * 1e-9f; then = s_frame.predictedDisplayTime;
+    if (g_cfg.cursorSmoothing <= 0) { hand = -1; return; }
+    if (hand != active || dt <= 0 || dt > 0.2f || memcmp(&center, &s_center, sizeof center)) {      // start afresh
+        at = {}; dir = {}; at.value = at.last = pointer.Row(3); dir.value = dir.last = pointer.Row(2); hand = active; center = s_center; return;
+    }
+    at.Step(pointer.Row(3), dt, 57.3f / g_cfg.uiDistance); dir.Step(pointer.Row(2), dt, 57.3f);
+    pointer.SetRow(3, at.value); pointer.SetRow(2, Normalize(dir.value));
+}
+
+// The pointer moves the window first and then the cursor in it.
+static bool Update(const Mat4& head) {                   // returns whether there is a pointer
+    handValid[0] = handValid[1] = false; focus::Update();
+    if (!set || !g_cfg.controllers) return false;
     XrActiveActionSet as{ set, XR_NULL_PATH }; XrActionsSyncInfo si{ XR_TYPE_ACTIONS_SYNC_INFO }; si.countActiveActionSets = 1; si.activeActionSets = &as;
-    if (xrSyncActions(s_session, &si) != XR_SUCCESS || GetForegroundWindow() != d3d::window) { ReleaseAll(); return; }
+    if (xrSyncActions(s_session, &si) != XR_SUCCESS) { ReleaseAll(); return false; }
     for (int h = 0; h < 2; h++) if (F(click, h) > 0.6f) active = h;   // last hand to pull the trigger points
     for (int h = 0; h < 2; h++) handValid[h] = Locate(gripSpace[h], hand[h]);
     Mat4 pointer;
-    if (Locate(aimSpace[active], pointer)) {
+    const bool pointing = Locate(aimSpace[active], pointer);
+    if (pointing) {
+        Steady(pointer);
+        engine::AimWindow(&pointer, head);
         // Intersect the controller ray with the UI plane and put the mouse cursor there.
         Mat4 ray = pointer * InverseRigid(engine::uiFrame);
-        Vec3 o = ray.Row(3), d = ray.Row(2) * -1.0f; RECT rc; POINT org{};
+        Vec3 o = ray.Row(3), d = ray.Row(2) * -1.0f;
         float t = d.z < -1e-3f ? (-g_cfg.uiDistance - o.z) / d.z : -1;
-        if (t > 0 && GetClientRect(d3d::window, &rc) && ClientToScreen(d3d::window, &org)) {
+        if (t > 0) {
             Vec3 p = o + d * t;
             float u = std::clamp(p.x / engine::uiHalfW * 0.5f + 0.5f, 0.0f, 1.0f), v = std::clamp(0.5f - p.y / engine::uiHalfH * 0.5f, 0.0f, 1.0f);
-            MoveMouse(org.x + (int)(u * (rc.right - 1)), org.y + (int)(v * (rc.bottom - 1)));
+            focus::MoveCursor(u, v);
         }
     }
-    Mouse(std::max(F(click, 0), F(click, 1)) > 0.6f);
+    focus::Press(VK_LBUTTON, std::max(F(click, 0), F(click, 1)) > 0.6f);
     float x = 0, y = 0, sx[2]{}, sy[2]{};
     for (int h = 0; h < 2; h++) { XrActionStateGetInfo g{ XR_TYPE_ACTION_STATE_GET_INFO, nullptr, move, handPath[h] }; XrActionStateVector2f s{ XR_TYPE_ACTION_STATE_VECTOR2F }; if (XR_SUCCEEDED(xrGetActionStateVector2f(s_session, &g, &s)) && s.isActive) { sx[h] = s.currentState.x; sy[h] = s.currentState.y; } }
     // Walking around: left stick steers Guybrush in any direction, right stick turns the view.
@@ -135,11 +149,36 @@ static void Update() {
     const bool walk = script::walkMode;
     walkX = walk ? sx[0] : 0; walkY = walk ? sy[0] : 0; turn = walk ? sx[1] : 0;
     if (!walk) { x = sx[0] + sx[1]; y = sy[0] + sy[1]; }
-    Key('D', x > 0.5f); Key('A', x < -0.5f); Key('W', y > 0.5f); Key('S', y < -0.5f);
-    Key(VK_SHIFT, std::max(F(run, 0), F(run, 1)) > 0.6f);
-    Key(g_cfg.keyInventory, Bo(inventory)); Key(g_cfg.keyMenu, Bo(menu));
+    focus::Press('D', x > 0.5f); focus::Press('A', x < -0.5f); focus::Press('W', y > 0.5f); focus::Press('S', y < -0.5f);
+    focus::Press(VK_SHIFT, std::max(F(run, 0), F(run, 1)) > 0.6f);
+    focus::Press(g_cfg.keyInventory, Bo(inventory)); focus::Press(g_cfg.keyMenu, Bo(menu));
     StickClicks(Bo(stick, 0), Bo(stick, 1));
+    return pointing;
 }
+}
+
+// ---- end -------------------------------------------------------------------------------
+// The runtime must be closed while its threads still live. Once the process is being torn down they are gone, and the
+// runtime crashes on its own open session. So do it first thing when the game exits.
+static DWORD s_thread;
+static void Shutdown() {
+    active = s_running = s_inFrame = false;
+    XrSession session = s_session; XrInstance inst = s_inst; s_session = XR_NULL_HANDLE;
+    if (session) Ok(xrDestroySession(session), "xrDestroySession");      // with its swapchains, spaces and actions
+    for (auto& t : s_shared) if (t) { t->Release(); t = nullptr; }
+    if (s_ctx) { s_ctx->ClearState(); s_ctx->Flush(); s_ctx->Release(); s_ctx = nullptr; }
+    if (s_dev) { s_dev->Release(); s_dev = nullptr; }
+    if (inst) { s_inst = XR_NULL_HANDLE; XrResult r = xrDestroyInstance(inst); Log("OpenXR closed (%d)", r); }
+}
+static VOID(WINAPI* oExitProcess)(UINT);
+static VOID WINAPI hkExitProcess(UINT code) {
+    if (GetCurrentThreadId() == s_thread) Shutdown();                    // another thread could interrupt a call into the runtime
+    oExitProcess(code);
+}
+static void CloseOnExit() {
+    s_thread = GetCurrentThreadId();
+    void* at = (void*)GetProcAddress(GetModuleHandleA("kernel32.dll"), "ExitProcess");
+    if (MH_CreateHook(at, (void*)&hkExitProcess, (void**)&oExitProcess) != MH_OK || MH_EnableHook(at) != MH_OK) Log("Exit hook failed");
 }
 
 // ---- setup -----------------------------------------------------------------------------
@@ -152,6 +191,7 @@ bool Init() {
     ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
     const char* ext = XR_KHR_D3D11_ENABLE_EXTENSION_NAME; ci.enabledExtensionCount = 1; ci.enabledExtensionNames = &ext;
     if (!Ok(xrCreateInstance(&ci, &s_inst), "xrCreateInstance")) return false;
+    CloseOnExit();
     XrInstanceProperties ip{ XR_TYPE_INSTANCE_PROPERTIES }; xrGetInstanceProperties(s_inst, &ip); Log("OpenXR runtime: %s", ip.runtimeName);
     XrSystemGetInfo gi{ XR_TYPE_SYSTEM_GET_INFO }; gi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
     if (!Ok(xrGetSystem(s_inst, &gi, &s_sys), "xrGetSystem (is the headset connected?)")) return false;
@@ -242,6 +282,7 @@ bool BeginFrame(EyeView eyes[2]) {
             Mat4 off = Mat4::Identity(); off.m[3][0] = (i ? 0.5f : -0.5f) * g_cfg.simIpd;
             eyes[i].pose = off * head; eyes[i].fov = i ? Fov{ -40 * r, 52 * r, 45 * r, -52 * r } : Fov{ -52 * r, 40 * r, 45 * r, -52 * r };
         }
+        engine::AimWindow(handValid[1] ? &hand[1] : nullptr, head);
         return true;
     }
     if (!WaitAndBegin()) return false;
@@ -255,7 +296,7 @@ bool BeginFrame(EyeView eyes[2]) {
     }
     Mat4 inv = InverseRigid(s_center);
     for (int i = 0; i < 2; i++) { auto& f = s_views[i].fov; eyes[i].pose = ToMat(s_views[i].pose) * inv; eyes[i].fov = { f.angleLeft, f.angleRight, f.angleUp, f.angleDown }; }
-    input::Update();
+    if (!input::Update(eyes[0].pose)) engine::AimWindow(nullptr, eyes[0].pose);
     return true;
 }
 void EndFrame(bool have) {
