@@ -5,7 +5,7 @@
 #include "MinHook.h"
 
 namespace body {
-bool available;
+bool available, posed[2]; Vec3 fingers[2];
 static bool s_installed;
 
 // ---- engine structures (identical in episodes 1-5) ----
@@ -99,6 +99,7 @@ static void PoseArm(Skeleton* s, int side, const Mat4& hand, float yaw) {
     const float along = (a * a + d * d - c * c) / (2 * d), up = sqrtf(std::max(a * a - along * along, 0.0f));
     const Vec3 elbow = shoulder + dir * along + pole * up, end = shoulder + dir * d;
 
+    body::fingers[side] = end + fingers * 0.14f; posed[side] = true;
     const Quat upperTurn = Turn(upperBind, back, elbow - shoulder, pole), lowerTurn = Turn(lowerBind, back, end - elbow, pole);
     const Quat handTurn = Turn(outward, back * -1.0f, fingers, thumb), twistTurn = Turn(lowerBind, back * -1.0f, end - elbow, thumb);
     // Helper joints next to the main ones keep the sleeve from collapsing when an arm twists.
@@ -168,7 +169,7 @@ static Palette* __cdecl hkPalette(PaletteKey* key) {
 void Begin(const View& view, float dt) {
     static std::string name;
     if (name != view.player) { name = view.player; s_name = Crc(view.player); available = s_installed; s_yaw = 0; s_seen = nullptr; }
-    s_view = view; s_dt = dt; s_wanted = available;
+    s_view = view; s_dt = dt; s_wanted = available; posed[0] = posed[1] = false;
     // Pose him before anything is drawn: what he holds may come first. If he was not animated since the last frame he may
     // no longer exist; then the first use of his skeleton poses him.
     Skeleton* s = s_seen; s_seen = nullptr;

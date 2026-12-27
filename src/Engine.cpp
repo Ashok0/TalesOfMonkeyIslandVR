@@ -385,6 +385,11 @@ static float UpdateFollowCamera(const EyeView* eyes) {     // returns the time s
     float l = sqrtf(x * x + y * y); if (l > 0) { x /= l; y /= l; }                  // the game has one walking speed
     // The game's directions are relative to its camera, and foreshortened by the camera's pitch.
     const float a = head - s_windowYaw, forward = (y * cosf(a) + x * sinf(a)) / cosf(s_windowPitch);
+    for (int h = 0; h < 2; h++) {                        // where his hands are drawn; without a body, where the viewer's are
+        if (!script::firstPerson || !xr::handValid[h]) continue;
+        script::touch.hands |= 1 << h;
+        script::touch.at[h] = g_cfg.showBody && body::posed[h] ? body::fingers[h] : TransformPoint((xr::hand[h].Row(3) - xr::hand[h].Row(1) * 0.06f) * g_cfg.worldScale, ViewerFrame());
+    }
     script::Frame(true, dt, degrees, x * cosf(a) - y * sinf(a), forward, s_windowYaw * 57.29578f, s_windowPitch * 57.29578f);
     s_dt = dt;
     return dt;

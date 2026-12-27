@@ -90,6 +90,10 @@ local LAMP = 'tomivr_shadow'
 local FAR = { 'sky', 'cloud', 'ocean', 'water', 'ripple', 'star', '^sun', 'fx', 'glow', 'rain', 'logo', 'fog', 'halo', 'shimmer', 'transition' }
 local casters, spots, lamps = {}, {}, {}        -- agent -> what it was like; the spots that we hid; the lights of this scene
 local shadowCheck, shadowDir, lampLeaves = 0, nil, false
+local function isFar(group)                      -- what is far away, glows or is water has no use for shadows
+    for _, word in ipairs(FAR) do if group:lower():find(word) then return true end end
+    return false
+end
 local function luminance(c) return 0.3 * c.r + 0.6 * c.g + 0.1 * c.b end
 local function agentName(a) return type(a) == 'string' and a or AgentGetName(a) end
 local function setShadow(name, on)              -- its own, instead of the round spot
@@ -123,10 +127,7 @@ local function addLamp(scene)
                 if type(group) == 'string' then
                     local g = group:lower()
                     if g:find('^guybrush') and not g:find('eye') then lit = 1 elseif g == 'default' then lit = math.max(lit, 0.3) end
-                    -- What is far away, glows or is water has no use for shadows.
-                    local far = false
-                    for _, word in ipairs(FAR) do far = far or g:find(word) ~= nil end
-                    if not seen[group] and not far then seen[group] = true LightAddGroup(LAMP, group) end
+                    if not seen[group] and not isFar(group) then seen[group] = true LightAddGroup(LAMP, group) end
                 end
             end
             local n = name:lower()
@@ -211,13 +212,120 @@ local function updateShadows(strength, dt)
 end
 
 )LUA" R"LUA(
+-- Touching things in first person. What his hand touches lights up, and the trigger of that hand uses it: the game is
+-- told that it was clicked. A light of ours shines on nothing but our own light group, which the object joins meanwhile.
+-- Doors and the like are often part of the scenery, with only an invisible object to click; there a lamp lights the spot. So it
+-- does if the object has light groups that differ from those of its kind, because they could not be put back.
+local GLOW, SPOTLIGHT, GROUPS = 'tomivr_glow', 'tomivr_spot', 'Render Lighting Groups'
+local touched, glowing, touchCheck, touchScene = {}, {}, 0, nil     -- hand -> agent; the agents in our light group
+local glowLeaves = false
+local function setGlow(name, on)
+    glowing[name] = on or nil
+    if on then ShaderSetLightGroup(name, GLOW, false)       -- false: only this object, not all of its kind
+    else PropertyRemove(AgentGetProperties(name), GROUPS) end
+end
+local function stopTouching()
+    for name in pairs(glowing) do if AgentExists(name) then setGlow(name, false) end end
+    touched, glowing, touchCheck = {}, {}, 0
+    if AgentExists(SPOTLIGHT) and not glowLeaves then AgentSetProperty(SPOTLIGHT, 'Light Turned On', false) end
+end
+local function removeTouchLights()
+    stopTouching()
+    for _, name in ipairs({ GLOW, SPOTLIGHT }) do if AgentExists(name) then glowLeaves = true AgentDestroy(name) end end
+end
+local function addTouchLights(scene)
+    for _, name in ipairs({ GLOW, SPOTLIGHT }) do
+        AgentCreate(name, 'module_light.prop', Vector(0, 0, 0), Vector(0, 0, 0), scene, false, false)
+        AgentSetProperty(name, 'Light Color', Color(1, 0.85, 0.5, 1))
+        AgentSetProperty(name, 'Dynamic on LightMap', true)         -- also on scenery with baked light
+    end
+    AgentSetProperty(GLOW, 'Light Type', 'Local Ambient Light')
+    AgentSetProperty(GLOW, 'Light Intensity', 1.3)
+    AgentSetProperty(GLOW, 'Light Min Distance', 100000)
+    AgentSetProperty(GLOW, 'Light Max Distance', 200000)
+    AgentSetProperty(GLOW, 'Light Turned On', true)
+    LightAddGroup(GLOW, GLOW)
+    AgentSetProperty(SPOTLIGHT, 'Light Type', 'Point Light')
+    AgentSetProperty(SPOTLIGHT, 'Light Intensity', 3)
+    AgentSetProperty(SPOTLIGHT, 'Light Min Distance', 0.3)
+    AgentSetProperty(SPOTLIGHT, 'Light Max Distance', 1.8)
+    AgentSetProperty(SPOTLIGHT, 'Light Turned On', false)
+    local seen = {}
+    for _, agent in ipairs(SceneGetAgents(scene)) do
+        local name = agentName(agent)
+        local groups = AgentGetProperty(name, 'Light Intensity') and AgentGetProperty(name, 'Light Groups')
+        for i = 0, groups and ContainerGetNumElements(groups) - 1 or -1 do
+            local group = ContainerGetElement(groups, i)
+            if type(group) == 'string' and group ~= GLOW and not seen[group] and not group:lower():find('^guybrush') and not isFar(group) then seen[group] = true LightAddGroup(SPOTLIGHT, group) end
+        end
+    end
+end
+-- The object whose box is nearest to the fingers. Whatever he stands in the middle of cannot be meant.
+local function objectAt(scene, player, hand, head, last)
+    local best, bestFar = nil, 1000
+    for _, agent in ipairs(SceneGetSelectableAgents(scene)) do
+        local name = agentName(agent)
+        local lo, hi = AgentGetProperty(name, kExtentsMin), AgentGetProperty(name, kExtentsMax)
+        if lo and hi and AgentGetProperty(name, 'Selectable') and AgentGetProperty(name, kGameSelectable) and not AgentIsHidden(name)
+           and Game_IsUseable(name) and not belongsTo(name, player) then
+            local h, e = AgentWorldToLocal(name, hand), AgentWorldToLocal(name, head)
+            local far, size, inside = 0, 1, true
+            for _, axis in ipairs({ 'x', 'y', 'z' }) do
+                local out = math.max(lo[axis] - h[axis], h[axis] - hi[axis], 0)
+                far, size = far + out * out, size * (hi[axis] - lo[axis] + 0.05)
+                inside = inside and e[axis] > lo[axis] and e[axis] < hi[axis]
+            end
+            far = math.sqrt(far)
+            if not inside and far < (name == last and 0.28 or 0.2) and far + size * 0.001 < bestFar then best, bestFar = name, far + size * 0.001 end      -- the smaller of two
+        end
+    end
+    return best
+end
+-- hands: 1 left, 2 right, 3 both are there; use: the hand whose trigger was pulled, or 0. Returns which of them touch something.
+local function updateTouch(canTouch, dt, hands, lx, ly, lz, rx, ry, rz, use)
+    local scene = Game_GetScene()
+    if touchScene ~= scene then touched, glowing, touchScene = {}, {}, scene end
+    if not canTouch or hands == 0 then if next(touched) then stopTouching() end return 0 end
+    if glowLeaves and AgentExists(GLOW) then return 0 end   -- it goes at the end of the frame
+    glowLeaves = false
+    local player = Game_GetPlayer()
+    if use ~= 0 and touched[use] and AgentExists(touched[use]) then
+        stopWalking()
+        Game_OnMouseLUp({ agent = AgentFind(touched[use]), x = 0.5, y = 0.5 })
+    end
+    touchCheck = touchCheck - dt
+    if touchCheck <= 0 then
+        touchCheck = 0.05
+        local head, at, spot = AgentGetWorldPos(CAM), { Vector(lx, ly, lz), Vector(rx, ry, rz) }, nil
+        for i = 1, 2 do touched[i] = (hands == i or hands == 3) and objectAt(scene, AgentGetName(player), at[i], head, touched[i]) or nil end
+        if next(touched) and not AgentExists(GLOW) then addTouchLights(scene) end
+        for name in pairs(glowing) do if name ~= touched[1] and name ~= touched[2] and AgentExists(name) then setGlow(name, false) end end
+        for i, name in pairs(touched) do
+            if glowing[name] then
+            elseif AgentGetProperty(name, 'D3D Mesh') and not PropertyIsLocal(AgentGetProperties(name), GROUPS) then setGlow(name, true)
+            else spot = at[i] end
+        end
+        if AgentExists(SPOTLIGHT) then
+            AgentSetProperty(SPOTLIGHT, 'Light Turned On', spot ~= nil)
+            if spot then                                    -- a little on his side of it
+                local x, y, z = head.x - spot.x, head.y - spot.y, head.z - spot.z
+                local k = 0.35 / math.max(math.sqrt(x * x + y * y + z * z), 0.35)
+                AgentSetWorldPos(SPOTLIGHT, Vector(spot.x + x * k, spot.y + y * k, spot.z + z * k))
+            end
+        end
+    end
+    return (touched[1] and 1 or 0) + (touched[2] and 2 or 0)
+end
+
+)LUA" R"LUA(
 local buried, leavingGrave = false, false        -- see hideInGrave
--- Saved games must not know about our camera, shadows or a hidden Guybrush, so that they also load without the mod.
+-- Saved games must not know about our camera, lights or a hidden Guybrush, so that they also load without the mod.
 SaveGame = function(...)
     if buried then buried = false AgentHide(Game_GetPlayer(), false) end
     keepView = following
     release()
     removeShadows()
+    removeTouchLights()
     if AgentExists(CAM) then
         if AgentGetProperty('logic_camera', 'Camera - Last Active') == CAM then
             AgentSetProperty('logic_camera', 'Camera - Last Active', activeName(AgentGetScene(CAM)))
@@ -407,22 +515,29 @@ local function frame(enabled, dt, turn, stickX, stickY, wantDist, height, side, 
     return string.format('%s %f %f %f %f %d %d %s', mode == eModeNavigate and 'walk' or 'panel', at.x, at.y, at.z, math.rad(yaw),
                          dist == 0 and 1 or 0, DirectControl_IsMoving() and 1 or 0, AgentGetName(player))
 end
--- First whether the cursor points at the scene (1), or at buttons, items or answers in front of it (0).
-local noShadows = 0
-reg[5524822] = function(shadows, enabled, dt, ...)
+-- First whether the cursor points at the scene (1), or at buttons, items or answers in front of it (0); then what updateTouch returns.
+local noShadows, noTouch = 0, 0
+reg[5524822] = function(hands, lx, ly, lz, rx, ry, rz, use, shadows, enabled, dt, ...)
     local view, mode = frame(enabled, dt, ...), Game_GetMode()
     noShadows = noShadows - dt
     if noShadows <= 0 then
         local ok, problem = pcall(updateShadows, shadows, dt)
         if not ok then noShadows = 1 reg.TomiVR_problem = tostring(problem) end     -- e.g. a scene is half loaded
     end
+    local touch = 0
+    noTouch = noTouch - dt
+    if noTouch <= 0 then
+        local canTouch = dist == 0 and view:find('^walk') and InputMapperIsActive('Game.imap')
+        local ok, result = pcall(updateTouch, canTouch, dt, hands, lx, ly, lz, rx, ry, rz, use)
+        if ok then touch = result else noTouch = 1 reg.TomiVR_problem = tostring(result) end
+    end
     local front = mode == eModeMenu or mode == eModeDialog or mode == eModeDialogBox or mode == eModeInventory or mode == eModeExamine or mode == eModePaused
-    return (front and '0' or '1') .. view
+    return (front and '0' or '1') .. touch .. view
 end
 )LUA";
 
 namespace script {
-bool walkMode, firstPerson, moving, pointsAtScene; State state; Vec3 eye; float eyeYaw; char player[64];
+bool walkMode, firstPerson, moving, pointsAtScene; int touching; Touch touch; State state; Vec3 eye; float eyeYaw; char player[64];
 static const int kRegistry = -10000, kFrameKey = 5524822;                          // LUA_REGISTRYINDEX, our function's slot
 static void** s_state;
 static int  (__cdecl* loadString)(void* L, const char* s);
@@ -449,7 +564,8 @@ static void LogError(void* L, const char* what) {
 }
 
 void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float windowYawDegrees, float windowPitchDegrees) {
-    static float retry; walkMode = firstPerson = pointsAtScene = false; state = GAME_CAMERA;
+    static float retry; walkMode = firstPerson = pointsAtScene = false; touching = 0; state = GAME_CAMERA;
+    const Touch t = touch; touch = {};
     void* L = s_state ? *s_state : nullptr; if (!L) return;
     if (retry > 0) { retry -= dt; return; }
     rawGetI(L, kRegistry, kFrameKey);
@@ -460,12 +576,13 @@ void Frame(bool presenting, float dt, float turnDegrees, float stickX, float sti
         rawGetI(L, kRegistry, kFrameKey);
     }
     const bool first = g_cfg.firstPerson;                // the view never turns by itself then: that makes people sick
-    const float args[] = { presenting ? g_cfg.shadows : 0, presenting && (g_cfg.followCamera || first) ? 1.0f : 0.0f, dt, turnDegrees, stickX, stickY,
+    const float args[] = { (float)t.hands, t.at[0].x, t.at[0].y, t.at[0].z, t.at[1].x, t.at[1].y, t.at[1].z, (float)t.use,
+                           presenting ? g_cfg.shadows : 0, presenting && (g_cfg.followCamera || first) ? 1.0f : 0.0f, dt, turnDegrees, stickX, stickY,
                            first ? 0 : g_cfg.followDistance, first ? g_cfg.eyeHeight : g_cfg.followHeight, first ? 0 : g_cfg.followShoulder, first ? 0 : g_cfg.followAutoTurn, g_cfg.showBody && body::available ? 1.0f : 0.0f, windowYawDegrees, windowPitchDegrees };
     for (float a : args) pushNumber(L, a);
     if (pcall(L, _countof(args), 1, 0)) { LogError(L, "Follow camera"); retry = 1; }   // e.g. a scene is half loaded
     else if (const char* s = toLString(L, -1, nullptr)) {
-        int m = 0, f = 0; pointsAtScene = *s == '1'; if (*s) s++;
+        int m = 0, f = 0; pointsAtScene = *s == '1'; if (*s) s++; if (*s) touching = *s++ - '0';
         if (sscanf_s(s, "%*s %f %f %f %f %d %d %63s", &eye.x, &eye.y, &eye.z, &eyeYaw, &f, &m, player, (unsigned)sizeof player) == 7) {
             walkMode = !strncmp(s, "walk", 4); state = walkMode ? WALK : PANEL; firstPerson = f != 0; moving = m != 0;
         }

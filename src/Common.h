@@ -122,6 +122,7 @@ namespace body {                                        // Body.cpp
     bool Install(uint8_t* animate, uint8_t* palette);
     extern bool available;                              // false: hide all of him instead
     void Begin(const View& view, float dt);             // before a frame is drawn in first person
+    extern Vec3 fingers[2]; extern bool posed[2];       // where the hands ended up, in the last frame drawn
     void End();                                         // after it: the game gets its own pose back
 }
 namespace script {                                      // Script.cpp
@@ -132,6 +133,8 @@ namespace script {                                      // Script.cpp
     extern State state;
     extern bool firstPerson; extern Vec3 eye; extern float eyeYaw; extern bool moving; extern char player[64];   // our camera's place (game units, radians, without the window's turn) and whose
     extern bool pointsAtScene;                          // the cursor is for things in the scene, not for a menu, the inventory or a choice of answers
+    struct Touch { Vec3 at[2]; int hands, use; };       // first person: his fingers (world space), 1 left + 2 right are there, the hand (1, 2) that uses what it touches
+    extern Touch touch; extern int touching;            // for the next Frame; 1 left + 2 right touch something that can be used
     extern bool walkMode;                               // the follow camera is on and Guybrush can be steered
 }
 namespace xr {                                          // OpenXR.cpp

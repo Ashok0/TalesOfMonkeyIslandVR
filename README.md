@@ -39,7 +39,7 @@ Without a headset the game simply runs as normal. `TomiVR.log` next to the exe s
 | Controller | Action |
 | --- | --- |
 | Point | Move the cursor |
-| Trigger | Click |
+| Trigger | Click; in first person, while that hand touches something: use it |
 | Left stick | Walk; forward is away from the camera, or in first person where you look |
 | Right stick | Turn the view |
 | Grip | Run (Shift) |
@@ -57,6 +57,9 @@ First person shows the same parts of the game through Guybrush's eyes, and the v
 sticks together to switch, or set `FirstPerson=1`; `EyeHeight` makes you taller or shorter. Look down and you see his body;
 his arms and hands (or hook) follow the motion controllers. Without controllers his arms move as in the original game.
 `ShowBody=0` hides him completely.
+
+In first person you can also use things by hand. Whatever his hand touches lights up; pull the trigger of that hand to use it. The
+cursor still works, and is needed for what is out of his reach. In third person there is only the cursor.
 
 While you walk around you can point at anything you see: the area the cursor moves in turns along when you point past its
 edge, or without controllers when you look past it. Menus and the inventory open in front of you.

@@ -124,7 +124,12 @@ static bool Update(const Mat4& head) {                   // returns whether ther
     if (!set || !g_cfg.controllers) return false;
     XrActiveActionSet as{ set, XR_NULL_PATH }; XrActionsSyncInfo si{ XR_TYPE_ACTIONS_SYNC_INFO }; si.countActiveActionSets = 1; si.activeActionSets = &as;
     if (xrSyncActions(s_session, &si) != XR_SUCCESS) { ReleaseAll(); return false; }
-    for (int h = 0; h < 2; h++) if (F(click, h) > 0.6f) active = h;   // last hand to pull the trigger points
+    static bool pulled[2], uses[2]; bool clicking = false;
+    for (int h = 0; h < 2; h++) {
+        const bool was = pulled[h]; pulled[h] = F(click, h) > 0.6f;
+        if (pulled[h] && !was && (uses[h] = script::touching >> h & 1)) script::touch.use = h + 1;     // what it touches, not what it points at
+        if (pulled[h] && !uses[h]) { active = h; clicking = true; }    // last hand to pull the trigger points
+    }
     for (int h = 0; h < 2; h++) handValid[h] = Locate(gripSpace[h], hand[h]);
     Mat4 pointer;
     const bool pointing = Locate(aimSpace[active], pointer);
@@ -141,7 +146,7 @@ static bool Update(const Mat4& head) {                   // returns whether ther
             focus::MoveCursor(u, v);
         }
     }
-    focus::Press(VK_LBUTTON, std::max(F(click, 0), F(click, 1)) > 0.6f);
+    focus::Press(VK_LBUTTON, clicking);
     float x = 0, y = 0, sx[2]{}, sy[2]{};
     for (int h = 0; h < 2; h++) { XrActionStateGetInfo g{ XR_TYPE_ACTION_STATE_GET_INFO, nullptr, move, handPath[h] }; XrActionStateVector2f s{ XR_TYPE_ACTION_STATE_VECTOR2F }; if (XR_SUCCEEDED(xrGetActionStateVector2f(s_session, &g, &s)) && s.isActive) { sx[h] = s.currentState.x; sy[h] = s.currentState.y; } }
     // Walking around: left stick steers Guybrush in any direction, right stick turns the view.
