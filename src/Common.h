@@ -94,11 +94,16 @@ namespace d3d {                                         // D3D9.cpp
     // Blacks out everything around a rectangle in the z = -distance plane of the given space, in later captures.
     void   MaskAround(const Mat4& toClip, float halfW, float halfH, float distance);
     void   MaskOff();
+    // Which of these points (pixels and depth in the second eye) does the scene hide? Tested once it is drawn, before the
+    // depth is cleared for the scenes on top of it, whose number is given.
+    enum { PROBES = 128 };
+    void   ProbeDepth(const Vec3* points, int scenesOnTop);
+    bool   ProbeRead(bool* hidden);                     // after the frame; false: no answer
     extern uint32_t eyeW, eyeH;
 }
 namespace focus {                                       // Focus.cpp
     void Install(); void Update();                      // Update once a frame while the controllers are read
-    void Press(int key, bool down); void MoveCursor(float u, float v); bool CursorOffset(float& x, float& y); bool Ignore(UINT message, LPARAM l);
+    void Press(int key, bool down); void MoveCursor(float u, float v); bool CursorOffset(float& x, float& y); void Cursor(float& x, float& y); bool Ignore(UINT message, LPARAM l);
 }
 namespace engine {                                      // Engine.cpp
     RECT Picture();                                     // the part of the window that the game draws in
@@ -124,6 +129,7 @@ namespace script {                                      // Script.cpp
     enum State { GAME_CAMERA, WALK, PANEL };            // PANEL: our camera stays, under a menu, the inventory or a remark
     extern State state;
     extern bool firstPerson; extern Vec3 eye; extern float eyeYaw; extern bool moving; extern char player[64];   // our camera's place (game units, radians, without the window's turn) and whose
+    extern bool pointsAtScene;                          // the cursor is for things in the scene, not for a menu, the inventory or a choice of answers
     extern bool walkMode;                               // the follow camera is on and Guybrush can be steered
 }
 namespace xr {                                          // OpenXR.cpp

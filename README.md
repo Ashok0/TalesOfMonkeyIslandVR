@@ -60,6 +60,9 @@ his arms and hands (or hook) follow the motion controllers. Without controllers 
 
 While you walk around you can point at anything you see: the area the cursor moves in turns along when you point past its
 edge, or without controllers when you look past it. Menus and the inventory open in front of you.
+The cursor lies in the scene, on the first surface in its way. In menus, the inventory and conversations it lies on the plane
+with the buttons. Subtitles and other text do not follow it: they stay straight ahead, and come round only when you turn so far
+that you would not see them.
 The cursor is steadied while your hand is nearly still; `CursorSmoothing` in `TomiVR.ini` sets how much (0 = off).
 
 Mouse and keyboard work as always; WASD is relative to the view. Settings are explained in `TomiVR.ini`.
@@ -73,7 +76,7 @@ Mouse and keyboard work as always; WASD is relative to the view. Settings are ex
 - The follow camera moves closer when it would leave the area around the walkable floor. It does not know about
   walls or props as such, so it can still end up inside one now and then: turn the view, or press Delete.
 - The cursor only reaches the area the original camera sees, because that is where the game accepts clicks.
-  The cursor, menus and text lie on a plane that covers exactly this area, so in zoomed-in shots text is small.
+  Menus and text lie on a plane that covers exactly this area, so in zoomed-in shots text is small.
   `UIScale` enlarges it, but the cursor then no longer lines up with objects in the scene.
 - Depth of field is off by default (`DepthOfField=1` restores it).
 - GOG Galaxy's in-game overlay does not work together with the mod. Early builds crashed when Galaxy started the game;

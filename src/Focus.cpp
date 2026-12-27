@@ -85,6 +85,9 @@ bool CursorOffset(float& x, float& y) {                  // from there to where 
     const RECT r = engine::Picture();                    // the game keeps its cursor inside
     x = s_aimX - std::clamp(s_drawn.x, r.left, r.right); y = s_aimY - std::clamp(s_drawn.y, r.top, r.bottom); return true;
 }
+void Cursor(float& x, float& y) {                        // where it is seen, in pixels
+    if (s_aimed) { x = s_aimX; y = s_aimY; } else { x = (float)s_drawn.x; y = (float)s_drawn.y; }
+}
 bool Ignore(UINT m, LPARAM l) {
     if (m != WM_MOUSEMOVE) return false;
     // The desktop mouse passing over the game's window in the background must not move the game's cursor.

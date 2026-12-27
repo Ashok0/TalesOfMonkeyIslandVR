@@ -197,7 +197,7 @@ local function hideInGrave(player)
 end
 
 -- wantDist = 0: first person
-reg[5524822] = function(enabled, dt, turn, stickX, stickY, headYaw, wantDist, height, side, autoTurn, showBody, windowYaw, windowPitch)
+local function frame(enabled, dt, turn, stickX, stickY, headYaw, wantDist, height, side, autoTurn, showBody, windowYaw, windowPitch)
     markFade()
     hideInventoryDimmer()
     local mode = Game_GetMode()
@@ -277,10 +277,16 @@ reg[5524822] = function(enabled, dt, turn, stickX, stickY, headYaw, wantDist, he
     return string.format('%s %f %f %f %f %d %d %s', mode == eModeNavigate and 'walk' or 'panel', at.x, at.y, at.z, math.rad(yaw),
                          dist == 0 and 1 or 0, DirectControl_IsMoving() and 1 or 0, AgentGetName(player))
 end
+-- First whether the cursor points at the scene (1), or at buttons, items or answers in front of it (0).
+reg[5524822] = function(...)
+    local view, mode = frame(...), Game_GetMode()
+    local front = mode == eModeMenu or mode == eModeDialog or mode == eModeDialogBox or mode == eModeInventory or mode == eModeExamine or mode == eModePaused
+    return (front and '0' or '1') .. view
+end
 )LUA";
 
 namespace script {
-bool walkMode, firstPerson, moving; State state; Vec3 eye; float eyeYaw; char player[64];
+bool walkMode, firstPerson, moving, pointsAtScene; State state; Vec3 eye; float eyeYaw; char player[64];
 static const int kRegistry = -10000, kFrameKey = 5524822;                          // LUA_REGISTRYINDEX, our function's slot
 static void** s_state;
 static int  (__cdecl* loadString)(void* L, const char* s);
@@ -307,7 +313,7 @@ static void LogError(void* L, const char* what) {
 }
 
 void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float headYawDegrees, float windowYawDegrees, float windowPitchDegrees) {
-    static float retry; walkMode = firstPerson = false; state = GAME_CAMERA;
+    static float retry; walkMode = firstPerson = pointsAtScene = false; state = GAME_CAMERA;
     void* L = s_state ? *s_state : nullptr; if (!L) return;
     if (retry > 0) { retry -= dt; return; }
     rawGetI(L, kRegistry, kFrameKey);
@@ -323,7 +329,7 @@ void Frame(bool presenting, float dt, float turnDegrees, float stickX, float sti
     for (float a : args) pushNumber(L, a);
     if (pcall(L, _countof(args), 1, 0)) { LogError(L, "Follow camera"); retry = 1; }   // e.g. a scene is half loaded
     else if (const char* s = toLString(L, -1, nullptr)) {
-        int m = 0, f = 0;
+        int m = 0, f = 0; pointsAtScene = *s == '1'; if (*s) s++;
         if (sscanf_s(s, "%*s %f %f %f %f %d %d %63s", &eye.x, &eye.y, &eye.z, &eyeYaw, &f, &m, player, (unsigned)sizeof player) == 7) {
             walkMode = !strncmp(s, "walk", 4); state = walkMode ? WALK : PANEL; firstPerson = f != 0; moving = m != 0;
         }

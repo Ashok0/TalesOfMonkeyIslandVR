@@ -21,7 +21,7 @@ using FnSceneCam = void**(__fastcall*)(void* scene, void*, void** out);
 static FnRenderFrame oRenderFrame; static FnCam oUpdateView, oUpdateProj; static FnSceneCam getSceneCamera;
 static void** s_sceneList; static uint32_t *s_width, *s_height;
 
-struct Override { void* cam; Mat4 view, proj; float planes[5][4]; Mat4 savedView, savedProj; float savedPlanes[5][4]; bool ui, menu, savedDof; Mat4 anchor; };   // anchor: tracking space (game units) -> this scene's world
+struct Override { void* cam; Mat4 view, proj; float planes[5][4]; Mat4 savedView, savedProj; float savedPlanes[5][4]; bool ui, menu, fixed, savedDof; Mat4 anchor; };   // anchor: tracking space (game units) -> this scene's world
 static std::vector<Override> s_over;
 static bool s_applying;
 static float s_diorama;                                  // game units per metre behind the window, 0 = the world surrounds the viewer
@@ -71,7 +71,7 @@ static bool IsOverlayScene(void* scene) { return _strnicmp(SceneName(scene), "fx
 // Hand out copies whose projection continues onto the UI plane. (Copies, because the engine
 // caches these cameras by matrix and ours change with every head movement.)
 using FnScreenCam = void*(__cdecl*)(const Mat4* proj);
-static FnScreenCam oScreenCam; static Mat4 s_clipToUi, s_clipToView; static bool s_menuOpen;
+static FnScreenCam oScreenCam; static Mat4 s_clipToUi, s_clipToText, s_clipToCursor, s_clipToView; static bool s_menuOpen;
 enum { CAM_SIZE = 0x248, SCREEN_CAMS = 1024 };
 static uint8_t s_screenCams[SCREEN_CAMS][CAM_SIZE]; static void* s_screenSrc[SCREEN_CAMS]; static int s_screenCamCount;
 static void* __cdecl hkScreenCam(const Mat4* proj) {
@@ -89,13 +89,14 @@ static void* __cdecl hkScreenCam(const Mat4* proj) {
     // text has 1080, the cursor those of the window. Should these be 600 too, its depth offset is still -0, not 0.
     bool dimmer = s_menuOpen && fabsf(proj->m[1][1] * 600 - 2) < 1e-3f && !std::signbit(proj->m[3][2]);
     bool fade = fabsf(proj->m[1][1] * 1084 - 2) < 1e-3f && proj->m[2][2] < 0.5f;       // marked by the script; text has a depth range of 100
-    Mat4 m = *proj * (dimmer || fade ? s_clipToView : s_clipToUi);
+    Mat4 m = *proj * (dimmer || fade ? s_clipToView : proj->m[2][2] < 0.5f ? s_clipToText : s_clipToUi);
     // The cursor has a virtual screen of its own, as large as the picture in the window. Move it to where the controller points.
-    const RECT r = Picture(); float dx, dy;
+    const RECT r = Picture(); float dx = 0, dy = 0;
     const bool flat = proj->m[2][2] > 0.5f && std::signbit(proj->m[3][2]);             // unlike text and the dimmer, whose screens may be as large
-    if (flat && fabsf(proj->m[1][1] * (r.bottom - r.top) - 2) < 1e-3f && fabsf(proj->m[0][0] * (r.right - r.left) - 2) < 1e-3f && focus::CursorOffset(dx, dy)) {
+    if (flat && fabsf(proj->m[1][1] * (r.bottom - r.top) - 2) < 1e-3f && fabsf(proj->m[0][0] * (r.right - r.left) - 2) < 1e-3f) {
+        focus::CursorOffset(dx, dy);
         Mat4 shift = Mat4::Identity(); shift.m[3][0] = dx * 2 / (r.right - r.left); shift.m[3][1] = -dy * 2 / (r.bottom - r.top);
-        m = *proj * shift * s_clipToUi;
+        m = *proj * shift * s_clipToCursor;
     }
     // The cursor lies exactly on the far plane. Pull everything in by more than the rounding error, or it is
     // clipped in some frames and not in others while the head moves: it flickers.
@@ -151,19 +152,21 @@ static Mat4 LevelAnchor(const Mat4& cam) {
 
 // ---- the travelling window ----
 static float s_windowYaw, s_windowPitch, s_dt;           // relative to the unmoved viewer; left and up are positive
-static Mat4 WindowFrame() {
-    return PoseToMatrix(sinf(s_windowPitch / 2), 0, 0, cosf(s_windowPitch / 2), { 0, 0, 0 }) * PoseToMatrix(0, sinf(s_windowYaw / 2), 0, cosf(s_windowYaw / 2), { 0, 0, 0 });
+static Mat4 TurnedFrame(float yaw, float pitch) {
+    return PoseToMatrix(sinf(pitch / 2), 0, 0, cosf(pitch / 2), { 0, 0, 0 }) * PoseToMatrix(0, sinf(yaw / 2), 0, cosf(yaw / 2), { 0, 0, 0 });
 }
+static Mat4 WindowFrame() { return TurnedFrame(s_windowYaw, s_windowPitch); }
+// Text does not travel. It stays straight ahead, unless the viewer has turned so far that it would be out of sight.
+static float s_textYaw; static Mat4 s_textFrame = Mat4::Identity();
 static float Wrap(float a) { return a - 6.2831853f * floorf(a / 6.2831853f + 0.5f); }
 void AimWindow(const Mat4* pointer, const Mat4& head) {
     static script::State last; static float target; const bool entered = script::state != last; last = script::state;
-    if (last == script::GAME_CAMERA) { s_windowYaw = s_windowPitch = 0; return; }
-    if (last == script::PANEL) {                         // upright, and ahead of the viewer if it is not nearly so already
-        if (entered) {
-            Vec3 right = head.Row(0); float gaze = atan2f(-right.z, right.x);
-            target = s_windowYaw; if (fabsf(Wrap(gaze - target)) > atanf(0.5f * uiHalfW / g_cfg.uiDistance)) target = gaze;
-        }
-        const float k = 1 - expf(-s_dt * 12);
+    if (last == script::GAME_CAMERA) { s_windowYaw = s_windowPitch = s_textYaw = target = 0; return; }
+    const Vec3 right = head.Row(0); const float gaze = atan2f(-right.z, right.x), k = 1 - expf(-s_dt * 12);
+    if (last == script::WALK && fabsf(gaze) < 0.5f) target = 0;
+    if (fabsf(Wrap(gaze - target)) > (last == script::PANEL && entered ? atanf(0.5f * uiHalfW / g_cfg.uiDistance) : 1.0f)) target = gaze;
+    s_textYaw = Wrap(s_textYaw + Wrap(target - s_textYaw) * k);
+    if (last == script::PANEL) {                         // upright, where the text is
         s_windowYaw = Wrap(s_windowYaw + Wrap(target - s_windowYaw) * k); s_windowPitch -= s_windowPitch * k;
     } else {
         const Mat4& ray = pointer ? *pointer : head; const float margin = pointer ? 0.8f : 0.6f, r = g_cfg.uiDistance;
@@ -180,15 +183,16 @@ void AimWindow(const Mat4* pointer, const Mat4& head) {
     uiFrame = WindowFrame();
 }
 
+static void* s_main; static int s_onTop;                 // camera of the 3D scene, and how many scenes are drawn after it
 static void CollectCameras(bool log) {
-    s_over.clear(); s_diorama = 0;
+    s_over.clear(); s_diorama = 0; s_onTop = 0;
     void* main = nullptr;
     for (void* sc = *s_sceneList; sc; sc = At<void*>(sc, SCENE_NEXT)) {
         if (At<uint8_t>(sc, SCENE_HIDDEN)) continue;
         void* cam = nullptr; getSceneCamera(sc, nullptr, &cam);
         if (!cam) { if (log) Log("scene '%s' has no camera", SceneName(sc)); continue; }
-        oUpdateView(cam, nullptr); oUpdateProj(cam, nullptr);
-        Override o{}; o.cam = cam; o.ui = IsUiScene(sc); o.menu = _stricmp(SceneName(sc), "ui_menu.scene") == 0;
+        oUpdateView(cam, nullptr); oUpdateProj(cam, nullptr); s_onTop++;
+        Override o{}; o.cam = cam; o.ui = IsUiScene(sc); o.fixed = o.ui && _stricmp(SceneName(sc), "ui_main.scene") != 0; o.menu = _stricmp(SceneName(sc), "ui_menu.scene") == 0;
         o.savedView = At<Mat4>(cam, CAM_VIEW); o.savedProj = At<Mat4>(cam, CAM_PROJ);
         memcpy(o.savedPlanes, &At<float>(cam, CAM_FRUSTUM), sizeof o.savedPlanes);
         if (log) {
@@ -208,7 +212,7 @@ static void CollectCameras(bool log) {
             // Our own camera only turns the window.
             Vec3 off = camWorld.Row(3) - script::eye;
             if (script::state != script::GAME_CAMERA && Dot(off, off) < 1e-4f) { o.anchor = ViewerFrame(); o.anchor.SetRow(3, camWorld.Row(3)); }
-            main = cam;                                  // drawn last = on top
+            main = cam; s_onTop = 0;                     // drawn last = on top
         }
         s_over.push_back(o);
     }
@@ -224,7 +228,8 @@ static void CollectCameras(bool log) {
     // The UI plane fills exactly the game camera's own field of view, so what the game thinks
     // is under the cursor is also what lies behind the cursor from the default head position.
     uiHalfW = g_cfg.uiDistance * g_cfg.uiScale / px; uiHalfH = g_cfg.uiDistance * g_cfg.uiScale / py;
-    uiFrame = ui;
+    uiFrame = ui; s_main = main;
+    s_textFrame = script::state == script::GAME_CAMERA ? ui : TurnedFrame(s_textYaw, 0);
 }
 
 // Original clip space -> flat plane in front of the viewer -> eye clip space. Sizes in metres.
@@ -267,13 +272,56 @@ static Mat4 MenuProjection(const Override& o, const EyeView& eye, const Mat4& to
     return proj;
 }
 
+// ---- the cursor's place in the scene ----
+// It is seen in the same direction and at the same size as on the UI plane, but at the distance of the first surface there.
+// That is found by testing points along the line of sight of the game's camera, the line on which the game looks for
+// objects under the cursor. Distances are in multiples of that of the UI plane, and one frame old.
+static float s_reach = 1, s_surface = 1, s_probeK[d3d::PROBES];
+static bool InScene() { return s_main && !s_diorama && !s_menuOpen && script::pointsAtScene; }
+static void ReachCursor(float dt) {                      // quick, but without a jolt at every edge
+    const float want = InScene() ? s_surface * 0.98f : 1;
+    s_reach *= powf(want / s_reach, 1 - expf(-dt * 25));
+}
+static void ProbeSurface(const EyeView& eye) {
+    if (!InScene()) { s_surface = 1; return; }
+    const float s = g_cfg.worldScale, farthest = 40 / g_cfg.uiDistance, nearest = (script::firstPerson ? 1.0f : 0.35f) / g_cfg.uiDistance;   // beyond his own hands
+    const RECT r = Picture(); float x, y; focus::Cursor(x, y);
+    const Vec3 p{ ((x - r.left) / (r.right - r.left) * 2 - 1) * uiHalfW, (1 - (y - r.top) / (r.bottom - r.top) * 2) * uiHalfH, -g_cfg.uiDistance };
+    const Vec3 dir = TransformDir(p, uiFrame) * s;
+    // Most points cover everything; the others lie close to the surface found last time, for precision.
+    const int fine = 32, coarse = d3d::PROBES - fine;
+    for (int i = 0; i < d3d::PROBES; i++)
+        s_probeK[i] = i < coarse ? nearest * powf(farthest / nearest, i / (coarse - 1.0f)) : std::clamp(s_surface * (1 + 0.08f * ((i - coarse) / (fine - 1.0f) - 0.5f) * 2), nearest, farthest);
+    std::sort(s_probeK, s_probeK + d3d::PROBES);
+    Mat4 pose = eye.pose; pose.SetRow(3, pose.Row(3) * s);
+    Mat4 toClip = InverseRigid(pose);
+    for (auto& o : s_over) if (o.cam == s_main) toClip = toClip * o.proj;
+    Vec3 at[d3d::PROBES];
+    for (int i = 0; i < d3d::PROBES; i++) {
+        const Vec3 q = dir * s_probeK[i]; float c[4];
+        for (int j = 0; j < 4; j++) c[j] = q.x * toClip.m[0][j] + q.y * toClip.m[1][j] + q.z * toClip.m[2][j] + toClip.m[3][j];
+        at[i] = { -100, -100, 0 };                       // out of sight counts as hidden
+        if (c[3] < 1e-3f || fabsf(c[0]) >= c[3] || fabsf(c[1]) >= c[3]) { if (i == d3d::PROBES - 1) return; continue; }      // all: keep the distance
+        at[i] = { (c[0] / c[3] * 0.5f + 0.5f) * d3d::eyeW, (0.5f - c[1] / c[3] * 0.5f) * d3d::eyeH, std::clamp(c[2] / c[3], 0.0f, 1.0f) };
+    }
+    d3d::ProbeDepth(at, s_onTop);
+}
+static void ReadSurface() {
+    bool hidden[d3d::PROBES]; if (!d3d::ProbeRead(hidden) || !InScene()) return;
+    int i = 0; while (i < d3d::PROBES && hidden[i]) i++;                              // something nearer that only this eye sees in the way
+    if (i == d3d::PROBES) { s_surface = s_probeK[0]; return; }
+    while (i < d3d::PROBES && !hidden[i]) i++;
+    s_surface = i == d3d::PROBES ? s_probeK[i - 1] : (s_probeK[i - 1] + s_probeK[i]) * 0.5f;
+}
+
 static void SetEye(const EyeView& eye) {
     const float s = g_cfg.worldScale;
     Mat4 pose = eye.pose; pose.SetRow(3, pose.Row(3) * s);
     Mat4 toEye = InverseRigid(pose);
     s_clipToUi = ClipToPlane(eye, toEye, uiFrame, uiHalfW, uiHalfH, g_cfg.uiDistance);
+    s_clipToText = ClipToPlane(eye, toEye, s_textFrame, uiHalfW, uiHalfH, g_cfg.uiDistance);
+    s_clipToCursor = ClipToPlane(eye, toEye, uiFrame, uiHalfW * s_reach, uiHalfH * s_reach, g_cfg.uiDistance * s_reach);
     s_clipToView = ClipToView(eye, toEye, 0);
-    s_menuOpen = false; for (auto& o : s_over) s_menuOpen |= o.menu;
     s_screenCamCount = 0;
     if (s_diorama) d3d::MaskAround(InverseRigid(eye.pose) * ProjectionRH(eye.fov, 0.01f, 1000), uiHalfW / g_cfg.uiScale, uiHalfH / g_cfg.uiScale, g_cfg.uiDistance);
     else d3d::MaskOff();
@@ -281,7 +329,7 @@ static void SetEye(const EyeView& eye) {
         float zn = std::min(At<float>(o.cam, CAM_NEAR), g_cfg.nearClip * s), zf = std::max(At<float>(o.cam, CAM_FAR), zn * 100);
         if (o.ui) {
             o.view = o.savedView;
-            o.proj = o.menu ? MenuProjection(o, eye, toEye) : o.savedProj * s_clipToUi;
+            o.proj = o.menu ? MenuProjection(o, eye, toEye) : o.savedProj * (o.fixed ? s_clipToText : s_clipToUi);
         } else {
             o.view = InverseRigid(o.anchor) * toEye;
             o.proj = ProjectionRH(eye.fov, zn, zf);
@@ -362,12 +410,15 @@ static bool __cdecl hkRenderFrame() {
     if (!xr::BeginFrame(eyes)) { UpdateFollowCamera(nullptr); return oRenderFrame(); }   // headset idle: Present shows the flat image
     float dt = UpdateFollowCamera(eyes);
     CollectCameras(dump);
+    s_menuOpen = false; for (auto& o : s_over) s_menuOpen |= o.menu;
+    ReachCursor(dt);
     s_headRight = Normalize(eyes[0].pose.Row(0) + eyes[1].pose.Row(0)); s_headBack = Normalize(eyes[0].pose.Row(2) + eyes[1].pose.Row(2));
     PoseBody(eyes, dt);
     bool result = false; int got = 0;
     s_applying = true;
     for (int e = 0; e < 2; e++) {
         SetEye(eyes[e]);
+        if (e == 1) ProbeSurface(eyes[e]);
         d3d::captureEye = e; d3d::capturedThisPass = false;
         result = oRenderFrame();
         got += d3d::capturedThisPass;
@@ -384,6 +435,7 @@ static bool __cdecl hkRenderFrame() {
     ms += ((now.QuadPart - last.QuadPart) * 1000.0f / f.QuadPart - ms) * 0.05f; last = now;
     if (dump) { Log("Eyes captured: %d, average frame %.2f ms", got, ms); d3d::DumpEyes(); }
     xr::EndFrame(got == 2);
+    ReadSurface();
     return result;
 }
 

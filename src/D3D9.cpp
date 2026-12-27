@@ -59,7 +59,7 @@ SIZE ClientSize() {                                      // a minimised window h
 
 // The viewer stands in a large black box whose front has a hole.
 struct MaskVertex { float x, y, z; };
-static MaskVertex s_mask[54]; static Mat4 s_maskClip; static bool s_masked; static IDirect3DStateBlock9* s_maskState;
+static MaskVertex s_mask[54]; static Mat4 s_maskClip; static bool s_masked;
 void MaskOff() { s_masked = false; }
 void MaskAround(const Mat4& toClip, float w, float h, float d) {
     const float B = 100; int n = 0; d = -d;
@@ -69,14 +69,12 @@ void MaskAround(const Mat4& toClip, float w, float h, float d) {
     quad(back[0], back[1], back[2], back[3]);
     s_maskClip = toClip; s_masked = true;
 }
-static void DrawMask(IDirect3DSurface9* target) {
-    if (!s_maskState && FAILED(device->CreateStateBlock(D3DSBT_ALL, &s_maskState))) return;
-    s_maskState->Capture();                              // the engine relies on its cached device state
-    IDirect3DSurface9 *rt = nullptr, *depth = nullptr; device->GetRenderTarget(0, &rt); device->GetDepthStencilSurface(&depth);
-    device->SetDepthStencilSurface(nullptr); device->SetRenderTarget(0, target);
-    const Mat4 id = Mat4::Identity();
-    device->SetTransform(D3DTS_WORLD, (const D3DMATRIX*)&id); device->SetTransform(D3DTS_VIEW, (const D3DMATRIX*)&id); device->SetTransform(D3DTS_PROJECTION, (const D3DMATRIX*)&s_maskClip);
-    device->SetVertexShader(nullptr); device->SetPixelShader(nullptr); device->SetFVF(D3DFVF_XYZ); device->SetTexture(0, nullptr);
+// Plain untextured drawing. The engine relies on its cached device state, so s_state must be applied afterwards.
+static IDirect3DStateBlock9* s_state;
+static bool PlainState() {
+    if (!s_state && FAILED(device->CreateStateBlock(D3DSBT_ALL, &s_state))) return false;
+    s_state->Capture();
+    device->SetVertexShader(nullptr); device->SetPixelShader(nullptr); device->SetTexture(0, nullptr);
     device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1); device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TFACTOR);
     device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1); device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TFACTOR);
     device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE); device->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
@@ -84,10 +82,61 @@ static void DrawMask(IDirect3DSurface9* target) {
         { D3DRS_ZENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_SCISSORTESTENABLE, FALSE },
         { D3DRS_CLIPPING, TRUE }, { D3DRS_CLIPPLANEENABLE, 0 }, { D3DRS_COLORWRITEENABLE, 0xF }, { D3DRS_SRGBWRITEENABLE, FALSE } };
     for (auto& r : rs) device->SetRenderState((D3DRENDERSTATETYPE)r[0], r[1]);
+    return true;
+}
+static void DrawMask(IDirect3DSurface9* target) {
+    if (!PlainState()) return;
+    IDirect3DSurface9 *rt = nullptr, *depth = nullptr; device->GetRenderTarget(0, &rt); device->GetDepthStencilSurface(&depth);
+    device->SetDepthStencilSurface(nullptr); device->SetRenderTarget(0, target);
+    const Mat4 id = Mat4::Identity();
+    device->SetTransform(D3DTS_WORLD, (const D3DMATRIX*)&id); device->SetTransform(D3DTS_VIEW, (const D3DMATRIX*)&id); device->SetTransform(D3DTS_PROJECTION, (const D3DMATRIX*)&s_maskClip);
+    device->SetFVF(D3DFVF_XYZ);
     if (SUCCEEDED(device->BeginScene())) { device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, _countof(s_mask) / 3, s_mask, sizeof s_mask[0]); device->EndScene(); }
     device->SetRenderTarget(0, rt); device->SetDepthStencilSurface(depth);
-    s_maskState->Apply();
+    s_state->Apply();
     Release(rt); Release(depth);
+}
+
+// The depth buffer is multisampled and cannot be read, but the GPU can count how much of a small square passes the depth
+// test. The answers are ready by the end of the frame, when we have to wait for the GPU anyway.
+static IDirect3DQuery9* s_probe[PROBES + 1]; static Vec3 s_probeAt[PROBES]; static int s_probeOnTop, s_clears[2]; static bool s_probeSet, s_probeDone;
+void ProbeDepth(const Vec3* points, int scenesOnTop) { memcpy(s_probeAt, points, sizeof s_probeAt); s_probeOnTop = scenesOnTop; s_probeSet = true; }
+static void DrawProbes() {
+    s_probeSet = false;
+    for (auto& q : s_probe) if (!q && FAILED(device->CreateQuery(D3DQUERYTYPE_OCCLUSION, &q))) return;
+    if (!PlainState()) return;
+    const D3DVIEWPORT9 full{ 0, 0, eyeW, eyeH, 0, 1 }; device->SetViewport(&full);
+    device->SetFVF(D3DFVF_XYZRHW); device->SetRenderState(D3DRS_COLORWRITEENABLE, 0);
+    device->SetRenderState(D3DRS_ZENABLE, TRUE); device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+    const bool begun = SUCCEEDED(device->BeginScene());
+    for (int i = 0; i <= PROBES; i++) {                  // the last one always passes: the size of a square
+        const Vec3 p = i < PROBES ? s_probeAt[i] : Vec3{ eyeW * 0.5f, eyeH * 0.5f, 0.5f }; const float r = 2;
+        const float v[4][4]{ { p.x - r, p.y - r, p.z, 1 }, { p.x + r, p.y - r, p.z, 1 }, { p.x - r, p.y + r, p.z, 1 }, { p.x + r, p.y + r, p.z, 1 } };
+        device->SetRenderState(D3DRS_ZFUNC, i < PROBES ? D3DCMP_LESSEQUAL : D3DCMP_ALWAYS);
+        s_probe[i]->Issue(D3DISSUE_BEGIN); device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, v, sizeof v[0]); s_probe[i]->Issue(D3DISSUE_END);
+    }
+    if (begun) device->EndScene();
+    s_state->Apply(); s_probeDone = true;
+}
+// The engine clears the depth before each scene, and sometimes in between for its effects. Both eyes are drawn by the same
+// steps, so the first eye tells which one completes the 3D scene: of those before the scenes on top, that with the most drawing.
+static int s_drawn, s_steps[64];
+using FnDraw = HRESULT(WINAPI*)(DEV, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT); static FnDraw oDraw;
+static HRESULT WINAPI hkDraw(DEV d, D3DPRIMITIVETYPE t, INT base, UINT min, UINT n, UINT start, UINT count) { s_drawn++; return oDraw(d, t, base, min, n, start, count); }
+static void CountClear() {                               // also at the end of the picture
+    int& n = s_clears[captureEye];
+    if (captureEye == 0 && n < 64) s_steps[n] = s_drawn;
+    if (captureEye == 1 && s_probeSet) {
+        const int last = std::min(s_clears[0], 64) - 1 - s_probeOnTop;
+        if (last >= 0 && n == std::max_element(s_steps, s_steps + last + 1) - s_steps) DrawProbes();
+    }
+    n++; s_drawn = 0;
+}
+bool ProbeRead(bool* hidden) {
+    const bool done = s_probeDone; s_probeDone = s_probeSet = false; s_clears[0] = s_clears[1] = s_drawn = 0;
+    DWORD all, n; if (!done || s_probe[PROBES]->GetData(&all, sizeof all, D3DGETDATA_FLUSH) != S_OK || !all) return false;
+    for (int i = 0; i < PROBES; i++) { if (s_probe[i]->GetData(&n, sizeof n, 0) != S_OK) return false; hidden[i] = n * 2 < all; }
+    return true;
 }
 
 static void CaptureBackBuffer(int eye) {
@@ -139,6 +188,11 @@ using FnClear = HRESULT(WINAPI*)(DEV, DWORD, const D3DRECT*, DWORD, D3DCOLOR, fl
 static FnClear oClear;
 static HRESULT WINAPI hkClear(DEV d, DWORD n, const D3DRECT* r, DWORD flags, D3DCOLOR c, float z, DWORD st) {
     D3DVIEWPORT9 vp;
+    if (captureEye >= 0 && d == device && !n && flags & D3DCLEAR_ZBUFFER) {
+        IDirect3DSurface9 *rt = nullptr, *bb = nullptr; d->GetRenderTarget(0, &rt); d->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb);
+        if (rt && rt == bb) CountClear();
+        Release(rt); Release(bb);
+    }
     if (xr::active && d == device && !n && SUCCEEDED(d->GetViewport(&vp)) && vp.X == 0 && vp.Y == 0 && (vp.Width != eyeW || vp.Height != eyeH)) {
         IDirect3DSurface9* rt = nullptr; D3DSURFACE_DESC desc{};
         if (SUCCEEDED(d->GetRenderTarget(0, &rt))) { rt->GetDesc(&desc); rt->Release(); }
@@ -153,7 +207,7 @@ static HRESULT WINAPI hkClear(DEV d, DWORD n, const D3DRECT* r, DWORD flags, D3D
 
 static HRESULT WINAPI hkPresent(DEV d, const RECT* a, const RECT* b, HWND w, const RGNDATA* r) {
     if (!xr::active || d != device || !s_surf[1]) return oPresent(d, a, b, w, r);
-    if (captureEye >= 0) { CaptureBackBuffer(captureEye); return D3D_OK; }   // mirrored after both eyes
+    if (captureEye >= 0) { CountClear(); CaptureBackBuffer(captureEye); return D3D_OK; }   // mirrored after both eyes
     // Anything outside the main render loop (splash, loading) or while the headset is idle.
     CaptureBackBuffer(0);
     UpdateMirror(false);
@@ -171,7 +225,7 @@ static void FixParams(D3DPRESENT_PARAMETERS* pp) {
 }
 
 static HRESULT WINAPI hkReset(DEV d, D3DPRESENT_PARAMETERS* pp) {
-    if (d == device) { FixParams(pp); Release(s_mirror); Release(s_maskState); }
+    if (d == device) { FixParams(pp); Release(s_mirror); Release(s_state); }
     HRESULT h = oReset(d, pp);
     Log("Device reset: %08lX", h);
     if (SUCCEEDED(h) && d == device && xr::active) engine::SetResolution(eyeW, eyeH);
@@ -215,6 +269,7 @@ static HRESULT WINAPI hkCreateDevice(IDirect3D9* self, UINT ad, D3DDEVTYPE t, HW
     Hook(dev, 16, &hkReset, &oReset);     Hook(dev, 17, &hkPresent, &oPresent);
     Hook(dev, 23, &hkTex, &oTex);         Hook(dev, 24, &hkVol, &oVol);   Hook(dev, 25, &hkCube, &oCube);
     Hook(dev, 26, &hkVB, &oVB);           Hook(dev, 27, &hkIB, &oIB);     Hook(dev, 43, &hkClear, &oClear);
+    Hook(dev, 82, &hkDraw, &oDraw);
     dev->SetMaximumFrameLatency(1);
     if (xr::active) {
         engine::SetResolution(eyeW, eyeH);
