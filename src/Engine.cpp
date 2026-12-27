@@ -368,7 +368,7 @@ static bool HotKeys() {
 static float UpdateFollowCamera(const EyeView* eyes) {     // returns the time since the last frame
     static LARGE_INTEGER f, last; LARGE_INTEGER now; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&f);
     float dt = last.QuadPart ? std::min((float)(now.QuadPart - last.QuadPart) / f.QuadPart, 0.1f) : 0; last = now;
-    if (!eyes) { script::Frame(false, dt, 0, 0, 0, 0, 0, 0); return dt; }
+    if (!eyes) { script::Frame(false, dt, 0, 0, 0, 0, 0); return dt; }
     float turn = fabsf(xr::turn) > 0.2f ? xr::turn : 0;
     if (GetForegroundWindow() == d3d::window) turn += (GetAsyncKeyState('E') & 0x8000 ? 1.0f : 0) - (GetAsyncKeyState('Q') & 0x8000 ? 1.0f : 0);
     turn = std::clamp(turn, -1.0f, 1.0f);
@@ -378,13 +378,14 @@ static float UpdateFollowCamera(const EyeView* eyes) {     // returns the time s
         if (armed && fabsf(turn) > 0.7f) { degrees = turn > 0 ? g_cfg.snapTurn : -g_cfg.snapTurn; armed = false; }
         if (fabsf(turn) < 0.4f) armed = true;
     }
-    // Forward on the stick is where you look, not where the camera points.
-    Vec3 back = eyes[0].pose.Row(2); float head = back.x * back.x + back.z * back.z > 0.01f ? atan2f(back.x, back.z) : 0;
+    // Forward on the stick is where you look in first person. In third person looking around must not steer him, as the view
+    // follows him: there it is away from the camera.
+    Vec3 back = eyes[0].pose.Row(2); float head = g_cfg.firstPerson && back.x * back.x + back.z * back.z > 0.01f ? atan2f(back.x, back.z) : 0;
     float x = xr::walkX, y = xr::walkY; if (x * x + y * y < 0.3f * 0.3f) x = y = 0;
     float l = sqrtf(x * x + y * y); if (l > 0) { x /= l; y /= l; }                  // the game has one walking speed
     // The game's directions are relative to its camera, and foreshortened by the camera's pitch.
     const float a = head - s_windowYaw, forward = (y * cosf(a) + x * sinf(a)) / cosf(s_windowPitch);
-    script::Frame(true, dt, degrees, x * cosf(a) - y * sinf(a), forward, head * 57.29578f, s_windowYaw * 57.29578f, s_windowPitch * 57.29578f);
+    script::Frame(true, dt, degrees, x * cosf(a) - y * sinf(a), forward, s_windowYaw * 57.29578f, s_windowPitch * 57.29578f);
     s_dt = dt;
     return dt;
 }

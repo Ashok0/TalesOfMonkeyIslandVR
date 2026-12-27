@@ -126,8 +126,8 @@ namespace body {                                        // Body.cpp
 }
 namespace script {                                      // Script.cpp
     bool Install(uint8_t* run, uint8_t* top, uint8_t* str, uint8_t* num, uint8_t* raw, uint8_t* typ);
-    // Once per frame, before the cameras are read. Turning right is positive, a head turned left is positive.
-    void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float headYawDegrees, float windowYawDegrees, float windowPitchDegrees);
+    // Once per frame, before the cameras are read. Turning right is positive, a window turned left is positive.
+    void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float windowYawDegrees, float windowPitchDegrees);
     enum State { GAME_CAMERA, WALK, PANEL };            // PANEL: our camera stays, under a menu, the inventory or a remark
     extern State state;
     extern bool firstPerson; extern Vec3 eye; extern float eyeYaw; extern bool moving; extern char player[64];   // our camera's place (game units, radians, without the window's turn) and whose

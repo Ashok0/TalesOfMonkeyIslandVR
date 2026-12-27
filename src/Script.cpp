@@ -327,7 +327,7 @@ local function hideInGrave(player)
 end
 
 -- wantDist = 0: first person
-local function frame(enabled, dt, turn, stickX, stickY, headYaw, wantDist, height, side, autoTurn, showBody, windowYaw, windowPitch)
+local function frame(enabled, dt, turn, stickX, stickY, wantDist, height, side, autoTurn, showBody, windowYaw, windowPitch)
     markFade()
     hideInventoryDimmer()
     local mode = Game_GetMode()
@@ -378,7 +378,7 @@ local function frame(enabled, dt, turn, stickX, stickY, headYaw, wantDist, heigh
         yaw = yaw - turn
         if turn == 0 and (DirectControl_IsMoving() or PathAgentIsPathing(player)) then
             -- Swing round behind him, unless he walks towards the camera.
-            local off = wrap(headingOf(player) - yaw - (walking and headYaw or 0))
+            local off = wrap(headingOf(player) - yaw)
             if math.abs(off) < 135 then yaw = yaw + math.sin(math.rad(off)) * autoTurn * dt end
         end
         yaw = wrap(yaw)
@@ -448,7 +448,7 @@ static void LogError(void* L, const char* what) {
     const char* s = toLString(L, -1, nullptr); Log("%s: %s", what, s ? s : "?");
 }
 
-void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float headYawDegrees, float windowYawDegrees, float windowPitchDegrees) {
+void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float windowYawDegrees, float windowPitchDegrees) {
     static float retry; walkMode = firstPerson = pointsAtScene = false; state = GAME_CAMERA;
     void* L = s_state ? *s_state : nullptr; if (!L) return;
     if (retry > 0) { retry -= dt; return; }
@@ -460,7 +460,7 @@ void Frame(bool presenting, float dt, float turnDegrees, float stickX, float sti
         rawGetI(L, kRegistry, kFrameKey);
     }
     const bool first = g_cfg.firstPerson;                // the view never turns by itself then: that makes people sick
-    const float args[] = { presenting ? g_cfg.shadows : 0, presenting && (g_cfg.followCamera || first) ? 1.0f : 0.0f, dt, turnDegrees, stickX, stickY, headYawDegrees,
+    const float args[] = { presenting ? g_cfg.shadows : 0, presenting && (g_cfg.followCamera || first) ? 1.0f : 0.0f, dt, turnDegrees, stickX, stickY,
                            first ? 0 : g_cfg.followDistance, first ? g_cfg.eyeHeight : g_cfg.followHeight, first ? 0 : g_cfg.followShoulder, first ? 0 : g_cfg.followAutoTurn, g_cfg.showBody && body::available ? 1.0f : 0.0f, windowYawDegrees, windowPitchDegrees };
     for (float a : args) pushNumber(L, a);
     if (pcall(L, _countof(args), 1, 0)) { LogError(L, "Follow camera"); retry = 1; }   // e.g. a scene is half loaded

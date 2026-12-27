@@ -40,7 +40,7 @@ Without a headset the game simply runs as normal. `TomiVR.log` next to the exe s
 | --- | --- |
 | Point | Move the cursor |
 | Trigger | Click |
-| Left stick | Walk, in the direction you look |
+| Left stick | Walk; forward is away from the camera, or in first person where you look |
 | Right stick | Turn the view |
 | Grip | Run (Shift) |
 | A / X | Inventory |
