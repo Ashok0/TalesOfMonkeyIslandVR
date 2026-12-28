@@ -2,6 +2,7 @@
 // reach for the controllers, and his head is not drawn. Done just before a frame is drawn and undone right after it, so
 // the game's logic only ever sees its own animation.
 #include "Common.h"
+#include <utility>
 #include "MinHook.h"
 
 namespace body {
@@ -128,12 +129,19 @@ static void Pose(Skeleton* s) {
     s_dt = 0;
     const float yaw = viewYaw + s_yaw;
 
-    // Bring his neck under the viewer's. He keeps his feet on the ground, unless the viewer ducks or he bends down.
+    // Bring his neck under the viewer's: down when the viewer ducks, and up when it would be so far below that one looks into his collar.
     const Vec3 at = h.Row(3) + h.Row(1) * -0.14f + h.Row(2) * 0.12f, was = Global(neck->node).p, facing = Rotate({ 0, 0, 1 }, Global(RootOf(s)).q);
     const float turn = (yaw - atan2f(facing.x, facing.z)) / 2;
     const Quat q{ 0, sinf(turn), 0, cosf(turn) };
-    const Xf r = Global(root->node), moved{ q * r.q, Vec3{ at.x, std::clamp(was.y, at.y - 0.15f, at.y), at.z } + Rotate(r.p - was, q) };
+    const float neckY = std::clamp(was.y, at.y - 0.15f, at.y), lift = neckY - was.y;
+    const Xf r = Global(root->node), moved{ q * r.q, Vec3{ at.x, neckY, at.z } + Rotate(r.p - was, q) };
     SetGlobal(root->node, moved);
+    // His feet stay on the ground: his legs make up for the difference.
+    if (lift > 0) for (auto& leg : { std::pair{ "Knee_L", "Ankle_L" }, std::pair{ "Knee_R", "Ankle_R" } }) {
+        const Bone *knee = Find(s, leg.first), *ankle = Find(s, leg.second); if (!knee || !ankle) continue;
+        Xf k = Global(knee->node), a = Global(ankle->node); k.p.y -= lift * 0.5f; a.p.y -= lift;
+        SetGlobal(knee->node, k); SetGlobal(ankle->node, a);
+    }
 
     for (int i = 0; i < 2; i++) if (s_view.handValid[i]) PoseArm(s, i, s_view.hand[i], yaw);
 

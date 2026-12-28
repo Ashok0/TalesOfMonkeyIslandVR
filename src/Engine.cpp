@@ -383,10 +383,10 @@ static bool HotKeys() {
 }
 
 // Sticks and keys -> follow camera. Runs before the cameras are read, so its result is in this frame.
-static float UpdateFollowCamera(const EyeView* eyes) {     // returns the time since the last frame
+static float UpdateFollowCamera(EyeView* eyes) {     // returns the time since the last frame
     static LARGE_INTEGER f, last; LARGE_INTEGER now; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&f);
     float dt = last.QuadPart ? std::min((float)(now.QuadPart - last.QuadPart) / f.QuadPart, 0.1f) : 0; last = now;
-    if (!eyes) { script::Frame(false, dt, 0, 0, 0, 0, 0); return dt; }
+    if (!eyes) { script::Frame(false, dt, 0, 0, 0, 0, 0, {}); return dt; }
     float turn = fabsf(xr::turn) > 0.2f ? xr::turn : 0;
     if (GetForegroundWindow() == d3d::window) turn += (GetAsyncKeyState('E') & 0x8000 ? 1.0f : 0) - (GetAsyncKeyState('Q') & 0x8000 ? 1.0f : 0);
     turn = std::clamp(turn, -1.0f, 1.0f);
@@ -408,7 +408,18 @@ static float UpdateFollowCamera(const EyeView* eyes) {     // returns the time s
         script::touch.hands |= 1 << h;
         script::touch.at[h] = g_cfg.showBody && body::posed[h] ? body::fingers[h] : TransformPoint((xr::hand[h].Row(3) - xr::hand[h].Row(1) * 0.06f) * g_cfg.worldScale, ViewerFrame());
     }
-    script::Frame(true, dt, degrees, x * cosf(a) - y * sinf(a), forward, s_windowYaw * 57.29578f, s_windowPitch * 57.29578f);
+    degrees += xr::swing; xr::swing = 0;
+    // Roomscale: when the player walks around the room, Guybrush goes along as far as the floor allows, and the centre follows him.
+    // Loosely, so that he does not fidget with every movement of the head.
+    const bool room = g_cfg.roomscale && !g_cfg.simulate, wasGame = script::state == script::GAME_CAMERA; const float s = g_cfg.worldScale, slack = 0.1f;
+    Vec3 off = (eyes[0].pose.Row(3) + eyes[1].pose.Row(3)) * 0.5f; off.y = 0;
+    const float far_ = sqrtf(Dot(off, off)); Vec3 want = off * (room && script::firstPerson && far_ > slack ? 1 - slack / far_ : 0);
+    script::Frame(true, dt, degrees, x * cosf(a) - y * sinf(a), forward, s_windowYaw * 57.29578f, s_windowPitch * 57.29578f, TransformDir(want * s, ViewerFrame()));
+    if (room && script::firstPerson) {
+        Vec3 by = TransformDir(script::stepped, InverseRigid(ViewerFrame())) * (1 / s);
+        if (l > 0) by = by + (want - by) * (1 - expf(-dt * 3));      // he could not follow, and now walks on: take the player back to him
+        xr::MoveCenter(wasGame ? off : by, eyes);        // after a cutscene the player starts out in his place
+    }
     s_dt = dt;
     return dt;
 }

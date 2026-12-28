@@ -40,6 +40,7 @@ void ConfigLoad() {
     c.followShoulder  = std::clamp(GetF("Camera", "Shoulder", c.followShoulder), -2.0f, 2.0f);
     c.firstPerson     = GetI("Camera", "FirstPerson", c.firstPerson) != 0;
     c.eyeHeight       = std::clamp(GetF("Camera", "EyeHeight", c.eyeHeight), 0.2f, 5.0f);
+    c.roomscale       = GetI("Camera", "Roomscale", c.roomscale) != 0;
     c.showBody        = GetI("Camera", "ShowBody", c.showBody) != 0;
     c.followAutoTurn  = std::clamp(GetF("Camera", "AutoTurn", c.followAutoTurn), 0.0f, 360.0f);
     c.turnSpeed       = std::clamp(GetF("Camera", "TurnSpeed", c.turnSpeed), 10.0f, 360.0f);

@@ -35,6 +35,7 @@ struct Config {
     float followDistance = 2.0f, followHeight = 1.6f, followShoulder = 0.45f;   // game units (about metres)
     bool  firstPerson    = false;    // through his eyes instead of over his shoulder
     float eyeHeight      = 1.55f;    // game units above the ground
+    bool  roomscale      = true;     // first person: he walks along when the player walks around the room
     bool  showBody       = true;     // his body and arms in first person
     float followAutoTurn = 45.0f;    // degrees/s with which the view swings round behind Guybrush
     float turnSpeed      = 120.0f;   // degrees/s, right stick or Q/E
@@ -129,13 +130,14 @@ namespace body {                                        // Body.cpp
 namespace script {                                      // Script.cpp
     bool Install(uint8_t* run, uint8_t* top, uint8_t* str, uint8_t* num, uint8_t* raw, uint8_t* typ);
     // Once per frame, before the cameras are read. Turning right is positive, a window turned left is positive.
-    void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float windowYawDegrees, float windowPitchDegrees);
+    void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float windowYawDegrees, float windowPitchDegrees, Vec3 step);
     enum State { GAME_CAMERA, WALK, PANEL };            // PANEL: our camera stays, under a menu, the inventory or a remark
     extern State state;
     extern bool firstPerson; extern Vec3 eye; extern float eyeYaw; extern bool moving; extern char player[64];   // our camera's place (game units, radians, without the window's turn) and whose
     extern bool pointsAtScene;                          // the cursor is for things in the scene, not for a menu, the inventory or a choice of answers
     struct Touch { Vec3 at[2]; int hands, use; };       // first person: his fingers (world space), 1 left + 2 right are there, the hand (1, 2) that uses what it touches
     extern Touch touch; extern int touching, touched;   // for the next Frame; 1 left or 2 right touches something that can be used, or has just begun to
+    extern Vec3 stepped;                                // how much of the step (world space, level) he could take; the camera has moved along
     extern bool walkMode;                               // the follow camera is on and Guybrush can be steered
 }
 namespace xr {                                          // OpenXR.cpp
@@ -148,5 +150,7 @@ namespace xr {                                          // OpenXR.cpp
     void EndFrame(bool haveImages);
     void SubmitFlat();                                  // splash/loading screens shown on a floating panel
     void Recenter();
+    void MoveCenter(Vec3 by, EyeView eyes[2]);          // in recentred tracking space, during a frame
+    extern float swing;                                 // degrees by which the view must turn right to make up for a recentring; the reader resets it
     extern Mat4 hand[2]; extern bool handValid[2];      // grip poses in recentred tracking space, metres
 }

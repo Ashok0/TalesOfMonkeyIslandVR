@@ -480,8 +480,47 @@ local function hideInGrave(player)
     end
 end
 
+-- Roomscale: take him along with the player, in small steps that stay on the floor, so that he goes around things and up and
+-- down stairs, but not through a wall that the player walks through. Returns how far he went.
+local function stepAlong(player, x, z)
+    local boxes, p = PathAgentGetWalkBoxes(player), AgentGetWorldPos(player)
+    local goal, at = Vector(p.x + x, p.y, p.z + z), VectorCopy(p)
+    local from = WalkBoxesPosOnWalkBoxes(p, 0, boxes, 1)
+    local floor, left = from.y, math.sqrt(x * x + z * z)
+    local astray = math.abs(from.x - p.x) + math.abs(from.z - p.z)
+    if astray > 0.4 then return 0, 0 end                    -- the game has put him somewhere else on purpose
+    for i = 1, 10 do
+        local k = math.min(0.05 / left, 1)
+        local n = WalkBoxesPosOnWalkBoxes(Vector(at.x + (goal.x - at.x) * k, at.y, at.z + (goal.z - at.z) * k), 0, boxes, 1)
+        local still = math.sqrt((goal.x - n.x) ^ 2 + (goal.z - n.z) ^ 2)
+        if still > left - 0.001 or math.abs(n.x - at.x) + math.abs(n.z - at.z) > 0.15 + astray then break end
+        astray = 0
+        at.x, at.y, at.z, left = n.x, at.y + n.y - floor, n.z, still
+        floor = n.y
+        if left < 0.001 then break end
+    end
+    if walking and left > 0.02 then return 0, 0 end         -- the stick may be taking him away from where he cannot follow
+    if at.x == p.x and at.z == p.z then return 0, 0 end
+    AgentSetWorldPos(player, at)
+    if not walking then AgentSetWalkAnimatorPrevPos(player, at) end       -- the player's own legs do the walking: keep his still
+    return at.x - p.x, at.z - p.z
+end
+
+-- The game turns him before he walks: on the spot when he reverses, which takes most of a second, and otherwise in a curve. In first
+-- person that is only a delay, as his drawn body follows the view, so face him at once where the stick or the keys send him.
+local function faceAtOnce(player, x, y, heading, pitch)
+    if x == 0 and y == 0 then
+        local n, s, e, w = DirectControl_GetDPadState()
+        x, y = (e and 1 or 0) - (w and 1 or 0), (n and 1 or 0) - (s and 1 or 0)
+    end
+    if x == 0 and y == 0 or DirectControl_IsMovingSpecial() or PathAgentIsPathing(player) then return end
+    local fx, fz = math.sin(math.rad(heading)), math.cos(math.rad(heading))
+    y = y * math.cos(math.rad(pitch))                       -- as the game has it, relative to the camera
+    AgentSetWorldRot(player, Vector(0, math.deg(math.atan2(fx * y - fz * x, fz * y + fx * x)), 0))
+end
+
 -- wantDist = 0: first person
-local function frame(enabled, dt, turn, stickX, stickY, wantDist, height, side, autoTurn, showBody, windowYaw, windowPitch)
+local function frame(enabled, dt, turn, stickX, stickY, wantDist, height, side, autoTurn, showBody, windowYaw, windowPitch, stepX, stepZ)
     markFade()
     hideInventoryDimmer()
     local mode = Game_GetMode()
@@ -537,10 +576,17 @@ local function frame(enabled, dt, turn, stickX, stickY, wantDist, height, side, 
         end
         yaw = wrap(yaw)
     end
+    if canWalk and wantDist == 0 then faceAtOnce(player, stickX, stickY, yaw + windowYaw, windowPitch) end
+
+    local movedX, movedZ = 0, 0
+    if canWalk and wantDist == 0 and dist == 0 and (stepX ~= 0 or stepZ ~= 0) and not PathAgentIsPathing(player) then
+        movedX, movedZ = stepAlong(player, stepX, stepZ)
+        if pos then pos.x, pos.z = pos.x + movedX, pos.z + movedZ end
+    end
 
     local p = AgentGetWorldPos(player)
     if not pos or VectorDistance(p, pos) > 3 then pos = VectorCopy(p) end
-    local k, ky = 1 - math.exp(-dt * 15), 1 - math.exp(-dt * 6)
+    local k, ky = 1 - math.exp(-dt * (wantDist == 0 and 40 or 15)), 1 - math.exp(-dt * 6)
     pos.x, pos.y, pos.z = pos.x + (p.x - pos.x) * k, pos.y + (p.y - pos.y) * ky, pos.z + (p.z - pos.z) * k
     local fx, fz = math.sin(math.rad(yaw)), math.cos(math.rad(yaw))
     if wantDist == 0 then
@@ -558,8 +604,8 @@ local function frame(enabled, dt, turn, stickX, stickY, wantDist, height, side, 
     local at = Vector(pos.x - fx * dist - fz * side, pos.y + height, pos.z - fz * dist + fx * side)
     AgentSetWorldPos(CAM, at)
     AgentSetWorldRot(CAM, Vector(-windowPitch, yaw + windowYaw, 0))                  -- the picture's window; the view does not turn
-    return string.format('%s %f %f %f %f %d %d %s', mode == eModeNavigate and 'walk' or 'panel', at.x, at.y, at.z, math.rad(yaw),
-                         dist == 0 and 1 or 0, DirectControl_IsMoving() and 1 or 0, AgentGetName(player))
+    return string.format('%s %f %f %f %f %d %f %f %d %s', mode == eModeNavigate and 'walk' or 'panel', at.x, at.y, at.z, math.rad(yaw),
+                         dist == 0 and 1 or 0, movedX, movedZ, (DirectControl_IsMoving() or movedX * movedX + movedZ * movedZ > (0.3 * dt) ^ 2) and 1 or 0, AgentGetName(player))
 end
 -- First whether the cursor points at the scene (1), or at buttons, items or answers in front of it (0); then what updateTouch returns.
 local noShadows, noTouch = 0, 0
@@ -583,7 +629,7 @@ end
 )LUA";
 
 namespace script {
-bool walkMode, firstPerson, moving, pointsAtScene; int touching, touched; Touch touch; State state; Vec3 eye; float eyeYaw; char player[64];
+bool walkMode, firstPerson, moving, pointsAtScene; int touching, touched; Touch touch; State state; Vec3 eye, stepped; float eyeYaw; char player[64];
 static const int kRegistry = -10000, kFrameKey = 5524822;                          // LUA_REGISTRYINDEX, our function's slot
 static void** s_state;
 static int  (__cdecl* loadString)(void* L, const char* s);
@@ -609,8 +655,8 @@ static void LogError(void* L, const char* what) {
     const char* s = toLString(L, -1, nullptr); Log("%s: %s", what, s ? s : "?");
 }
 
-void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float windowYawDegrees, float windowPitchDegrees) {
-    static float retry; walkMode = firstPerson = pointsAtScene = false; touching = touched = 0; state = GAME_CAMERA;
+void Frame(bool presenting, float dt, float turnDegrees, float stickX, float stickY, float windowYawDegrees, float windowPitchDegrees, Vec3 step) {
+    static float retry; walkMode = firstPerson = pointsAtScene = false; touching = touched = 0; state = GAME_CAMERA; stepped = {};
     const Touch t = touch; touch = {};
     void* L = s_state ? *s_state : nullptr; if (!L) return;
     if (retry > 0) { retry -= dt; return; }
@@ -624,12 +670,12 @@ void Frame(bool presenting, float dt, float turnDegrees, float stickX, float sti
     const bool first = g_cfg.firstPerson;                // the view never turns by itself then: that makes people sick
     const float args[] = { (float)t.hands, t.at[0].x, t.at[0].y, t.at[0].z, t.at[1].x, t.at[1].y, t.at[1].z, (float)t.use,
                            presenting ? g_cfg.shadows : 0, presenting && (g_cfg.followCamera || first) ? 1.0f : 0.0f, dt, turnDegrees, stickX, stickY,
-                           first ? 0 : g_cfg.followDistance, first ? g_cfg.eyeHeight : g_cfg.followHeight, first ? 0 : g_cfg.followShoulder, first ? 0 : g_cfg.followAutoTurn, g_cfg.showBody && body::available ? 1.0f : 0.0f, windowYawDegrees, windowPitchDegrees };
+                           first ? 0 : g_cfg.followDistance, first ? g_cfg.eyeHeight : g_cfg.followHeight, first ? 0 : g_cfg.followShoulder, first ? 0 : g_cfg.followAutoTurn, g_cfg.showBody && body::available ? 1.0f : 0.0f, windowYawDegrees, windowPitchDegrees, step.x, step.z };
     for (float a : args) pushNumber(L, a);
     if (pcall(L, _countof(args), 1, 0)) { LogError(L, "Follow camera"); retry = 1; }   // e.g. a scene is half loaded
     else if (const char* s = toLString(L, -1, nullptr)) {
         int m = 0, f = 0; pointsAtScene = *s == '1'; if (*s) s++; if (*s) { touching = (*s - '0') & 3; touched = (*s++ - '0') >> 2; }
-        if (sscanf_s(s, "%*s %f %f %f %f %d %d %63s", &eye.x, &eye.y, &eye.z, &eyeYaw, &f, &m, player, (unsigned)sizeof player) == 7) {
+        if (sscanf_s(s, "%*s %f %f %f %f %d %f %f %d %63s", &eye.x, &eye.y, &eye.z, &eyeYaw, &f, &stepped.x, &stepped.z, &m, player, (unsigned)sizeof player) == 9) {
             walkMode = !strncmp(s, "walk", 4); state = walkMode ? WALK : PANEL; firstPerson = f != 0; moving = m != 0;
         }
     }

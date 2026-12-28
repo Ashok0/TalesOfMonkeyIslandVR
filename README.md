@@ -58,6 +58,11 @@ sticks together to switch, or set `FirstPerson=1`; `EyeHeight` makes you taller 
 his arms and hands (or hook) follow the motion controllers. Without controllers his arms move as in the original game.
 `ShowBody=0` hides him completely.
 
+First person is roomscale: walk around your room and Guybrush walks along, so he stays under you. Where the floor of the game goes up or
+down, such as on stairs, so does your view. He cannot follow through walls and furniture; if you go there anyway he waits at the edge, and
+when you walk on with the stick you are brought back to him. `Roomscale=0` turns this off. Switching between first and third person
+recentres the view on where you stand, still looking the same way. In third person, walking around your room only moves your view.
+
 In first person you can also use things by hand. Whatever his hand touches lights up, its name appears above the hand and the
 controller vibrates; pull the trigger of that hand to use it. Meanwhile the cursor
 is hidden and the other hand can neither touch nor click anything. Lean over or crouch for things that are low or a little too far away. The

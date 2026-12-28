@@ -8,13 +8,13 @@
 #include <openxr/openxr_platform.h>
 
 namespace xr {
-bool active; float walkX, walkY, turn; Mat4 hand[2]; bool handValid[2];
+bool active; float walkX, walkY, turn, swing; Mat4 hand[2]; bool handValid[2];
 static XrInstance s_inst; static XrSystemId s_sys; static XrSession s_session; static XrSpace s_local, s_viewSpace;
 static XrSessionState s_state = XR_SESSION_STATE_UNKNOWN; static bool s_running, s_inFrame, s_render;
 static ID3D11Device* s_dev; static ID3D11DeviceContext* s_ctx; static ID3D11Texture2D* s_shared[2];
 static XrSwapchain s_chain[2]; static std::vector<XrSwapchainImageD3D11KHR> s_img[2];
 static uint32_t s_w, s_h; static XrFrameState s_frame{ XR_TYPE_FRAME_STATE }; static XrView s_views[2];
-static Mat4 s_center = Mat4::Identity(); static bool s_needCenter = true;
+static Mat4 s_center = Mat4::Identity(); static bool s_needCenter = true, s_switchView;
 
 static bool Ok(XrResult r, const char* what) {
     if (XR_SUCCEEDED(r)) return true;
@@ -33,11 +33,18 @@ void Recenter() { s_needCenter = true; }
 static void StickClicks(bool left, bool right) {
     static bool held, both;
     if (left && right && !both) {
-        both = true; g_cfg.firstPerson = !g_cfg.firstPerson;
-        ConfigSaveFloat("Camera", "FirstPerson", g_cfg.firstPerson); Log("First person %s", g_cfg.firstPerson ? "on" : "off");
+        both = s_switchView = true;
     }
     if (left || right) held = true;
     else { if (held && !both) Recenter(); held = both = false; }
+}
+
+// At the start of a frame, so that all of it belongs to one view.
+static bool SwitchView() {
+    if (!s_switchView) return false;
+    s_switchView = false; g_cfg.firstPerson = !g_cfg.firstPerson;
+    ConfigSaveFloat("Camera", "FirstPerson", g_cfg.firstPerson); Log("First person %s", g_cfg.firstPerson ? "on" : "off");
+    return true;
 }
 
 // ---- controllers -----------------------------------------------------------------------
@@ -113,8 +120,9 @@ struct Smooth {
         value = value + (v - value) * weight((1.2f + 0.7f * moving) / s);
     }
 };
+static Smooth at, dir; static Mat4 center;               // center: the one that they are relative to
 static void Steady(Mat4& pointer) {
-    static Smooth at, dir; static XrTime then; static int hand = -1; static Mat4 center;
+    static XrTime then; static int hand = -1;
     const float dt = (s_frame.predictedDisplayTime - then) * 1e-9f; then = s_frame.predictedDisplayTime;
     if (g_cfg.cursorSmoothing <= 0) { hand = -1; return; }
     if (hand != active || dt <= 0 || dt > 0.2f || memcmp(&center, &s_center, sizeof center)) {      // start afresh
@@ -284,9 +292,15 @@ static bool CopyEye(int i, int src) {
     return Ok(xrReleaseSwapchainImage(s_chain[i], nullptr), "xrReleaseSwapchainImage");
 }
 
+void MoveCenter(Vec3 by, EyeView eyes[2]) {
+    const bool same = !memcmp(&input::center, &s_center, sizeof s_center);
+    s_center.SetRow(3, TransformPoint(by, s_center));
+    for (int i = 0; i < 2; i++) { eyes[i].pose.SetRow(3, eyes[i].pose.Row(3) - by); hand[i].SetRow(3, hand[i].Row(3) - by); }
+    if (same) { input::center = s_center; input::at.value = input::at.value - by; input::at.last = input::at.last - by; }     // the cursor stays steady
+}
 bool BeginFrame(EyeView eyes[2]) {
     if (g_cfg.simulate) {
-        walkX = g_cfg.simStickX; walkY = g_cfg.simStickY; turn = g_cfg.simTurn; StickClicks(g_cfg.simLeftClick, g_cfg.simRightClick);
+        walkX = g_cfg.simStickX; walkY = g_cfg.simStickY; turn = g_cfg.simTurn; StickClicks(g_cfg.simLeftClick, g_cfg.simRightClick); SwitchView();
         const float r = 3.14159265f / 180, y = g_cfg.simYaw * r, p = g_cfg.simPitch * r;
         Mat4 head = PoseToMatrix(sinf(p / 2), 0, 0, cosf(p / 2), { 0, 0, 0 }) * PoseToMatrix(0, sinf(y / 2), 0, cosf(y / 2), { g_cfg.simX, g_cfg.simY, g_cfg.simZ });
         for (int i = 0; i < 2; i++) {
@@ -303,9 +317,18 @@ bool BeginFrame(EyeView eyes[2]) {
     XrViewState vs{ XR_TYPE_VIEW_STATE }; uint32_t n = 0; s_views[0] = s_views[1] = { XR_TYPE_VIEW };
     bool ok = Ok(xrLocateViews(s_session, &li, &vs, 2, &n, s_views), "xrLocateViews") && (vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT);
     if (!ok) { End(nullptr); return false; }
-    if (s_needCenter && (vs.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT)) {
-        Mat4 a = ToMat(s_views[0].pose); a.SetRow(3, (a.Row(3) + ToMat(s_views[1].pose).Row(3)) * 0.5f);
-        s_center = YawOnly(a); s_needCenter = false; Log("Recentred");
+    // Between first and third person: start from where the player stands now, still looking the same way.
+    const bool switched = SwitchView(); if (switched) s_needCenter = true;
+    if (vs.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT) {
+        static Vec3 last; Mat4 a = ToMat(s_views[0].pose); a.SetRow(3, (a.Row(3) + ToMat(s_views[1].pose).Row(3)) * 0.5f);
+        // Nobody moves this far in a frame: the headset was put on again or its own recentring was used. That is not walking.
+        Vec3 jump = a.Row(3) - last; jump.y = 0; last = a.Row(3);
+        if (g_cfg.roomscale && script::firstPerson && Dot(jump, jump) > 0.3f * 0.3f) s_center.SetRow(3, s_center.Row(3) + jump);
+        if (s_needCenter) {
+            const Mat4 center = YawOnly(a), turned = center * InverseRigid(s_center);
+            if (switched && script::walkMode) swing = atan2f(turned.m[2][0], turned.m[2][2]) * -57.29578f;
+            s_center = center; s_needCenter = false; Log("Recentred");
+        }
     }
     Mat4 inv = InverseRigid(s_center);
     for (int i = 0; i < 2; i++) { auto& f = s_views[i].fov; eyes[i].pose = ToMat(s_views[i].pose) * inv; eyes[i].fov = { f.angleLeft, f.angleRight, f.angleUp, f.angleDown }; }
